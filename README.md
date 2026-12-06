@@ -69,3 +69,8 @@ Pushes to `main` automatically run [`.github/workflows/deploy-pages.yml`](.githu
 ## License & Credits
 
 Built on upstream [PPSSPP](https://github.com/hrydgard/ppsspp) by Henrik Rydgård and contributors (GPL 2.0+).
+
+## Where to Get ROMS Unblocked?
+
+This link is my personal drive with a few roms on it. (currently 1)
+https://drive.google.com/drive/folders/1Ag8hx5a5gN46u5A-N68H-QC_kjO11y3p?usp=sharing
