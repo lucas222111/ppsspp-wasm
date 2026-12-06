@@ -16,15 +16,9 @@ Browser port of **PPSSPP** compiled to WebAssembly with Emscripten (`-pthread`, 
 - **Responsive Recovery Controls**: Bounded main-loop time slices, main-thread `Atomics.wait` guards, WebAssembly/worker trap listeners, **Pause**, **Reset**, **Menu**, **Hard Reset**, and the on-page crash recovery banner prevent browser-tab lockups on invalid or misbehaving ROMs.
 - **Bundled Test Homebrew**: Includes `celshading.pbp`, `cube.cso`, `cube.iso`, `HelloWorldPSP.pbp`, and `minifire.pbp` under `samples/`.
 
-## Run Locally
+## Unblocked Firmware
 
-Requires Node.js (v18+ recommended). [`serve.mjs`](serve.mjs) serves `web/` and `samples/` with native `COOP`/`COEP`/`CORP` headers:
-
-```sh
-node serve.mjs --port 8080
-```
-
-Then open `http://127.0.0.1:8080/` in Chrome, Edge, or Firefox.
+There is a folder called `firmware` with select firmware versions and it is unblocked because it is on github.
 
 ## Repository Layout
 
