@@ -32,6 +32,7 @@ There is a folder called `firmware` with select firmware versions and it is unbl
 │   └── aemu_postoffice-wasm.patch       # Socket/thread portability patch for ext/aemu_postoffice
 ├── ppsspp-src/                          # Upstream PPSSPP submodule pinned at cac5340fd5
 ├── samples/                             # Bundled test homebrew + static manifest.json
+├── firmware/                            # Folder With firmware that is unblocked
 └── web/
     ├── index.html                       # Emulator workspace, dialogs, and virtual pad UI
     ├── app.js                           # Emscripten loader, OPFS sync, 3-mode import, crash recovery
