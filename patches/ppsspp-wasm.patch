@@ -755,6 +755,72 @@ index fabfe45..10792cf 100644
  	while (Core_IsActive() && !GPUStepping::IsStepping()) {
  		std::unique_lock<std::mutex> guard(m_hInactiveMutex);
  		m_InactiveCond.wait_for(guard, std::chrono::seconds(1));
+diff --git a/Core/FrameTiming.cpp b/Core/FrameTiming.cpp
+index 79a6e46..0936003 100644
+--- a/Core/FrameTiming.cpp
++++ b/Core/FrameTiming.cpp
+@@ -69,12 +69,26 @@ void FrameTiming::DeferWaitUntil(double until, double *curTimePtr) {
+ 
+ void FrameTiming::PostSubmit() {
+ 	if (waitUntil_ != 0.0) {
++#ifdef __EMSCRIPTEN__
++		// Browser main thread cannot block in sleep_precise; defer pacing to EmscriptenMainLoop.
++		const double now = time_now_d();
++		const double cappedUntil = std::min(waitUntil_, now + g_MaxSleepTime);
++		if (cappedUntil > now) {
++			SetEmscriptenWaitUntil(cappedUntil);
++		}
++		if (curTimePtr_) {
++			*curTimePtr_ = cappedUntil;
++			curTimePtr_ = nullptr;
++		}
++		waitUntil_ = 0.0;
++#else
+ 		WaitUntil(time_now_d(), waitUntil_, "post-submit");
+ 		if (curTimePtr_) {
+ 			*curTimePtr_ = waitUntil_;
+ 			curTimePtr_ = nullptr;
+ 		}
+ 		waitUntil_ = 0.0;
++#endif
+ 	}
+ }
+ 
+diff --git a/Core/FrameTiming.h b/Core/FrameTiming.h
+index fbdfab9..bf87eae 100644
+--- a/Core/FrameTiming.h
++++ b/Core/FrameTiming.h
+@@ -21,6 +21,20 @@ class FrameTiming {
+ 		return presentMode_;
+ 	}
+ 
++#ifdef __EMSCRIPTEN__
++	void SetEmscriptenWaitUntil(double until) {
++		if (until > emscriptenWaitUntil_) {
++			emscriptenWaitUntil_ = until;
++		}
++	}
++	double GetEmscriptenWaitUntil() const {
++		return emscriptenWaitUntil_;
++	}
++	void ClearEmscriptenWaitUntil() {
++		emscriptenWaitUntil_ = 0.0;
++	}
++#endif
++
+ private:
+ 	// For use on the next Present. These two are set by ComputePresentMode.
+ 	Draw::PresentMode presentMode_;
+@@ -28,6 +42,9 @@ class FrameTiming {
+ 
+ 	double waitUntil_;
+ 	double *curTimePtr_;
++#ifdef __EMSCRIPTEN__
++	double emscriptenWaitUntil_ = 0.0;
++#endif
+ };
+ 
+ extern FrameTiming g_frameTiming;
 diff --git a/Core/HLE/proAdhoc.cpp b/Core/HLE/proAdhoc.cpp
 index dfddd64..558d0ae 100644
 --- a/Core/HLE/proAdhoc.cpp
@@ -788,6 +854,59 @@ index dfddd64..558d0ae 100644
  	if (isLocalServer) {
  		SocketAddress->sin_addr = g_localhostIP.in.sin_addr;
  		return 0;
+diff --git a/Core/HLE/sceDisplay.cpp b/Core/HLE/sceDisplay.cpp
+index 5f52c8a..39e594b 100644
+--- a/Core/HLE/sceDisplay.cpp
++++ b/Core/HLE/sceDisplay.cpp
+@@ -343,6 +343,9 @@ void __DisplayInit() {
+ 	nextFrameTime = 0.0;
+ 	lastFrameTime = 0.0;
+ 	lastFlipHostTime = 0.0;
++#ifdef __EMSCRIPTEN__
++	g_frameTiming.ClearEmscriptenWaitUntil();
++#endif
+ 
+ 	__KernelRegisterWaitTypeFuncs(WAITTYPE_VBLANK, __DisplayVblankBeginCallback, __DisplayVblankEndCallback);
+ }
+@@ -475,6 +478,9 @@ void __DisplayDoState(PointerWrap &p) {
+ void __DisplayShutdown() {
+ 	vblankWaitingThreads.clear();
+ 	vblankWakePending.clear();
++#ifdef __EMSCRIPTEN__
++	g_frameTiming.ClearEmscriptenWaitUntil();
++#endif
+ }
+ 
+ void __DisplayVblankBeginCallback(SceUID threadID, SceUID prevCallbackId) {
+@@ -529,6 +535,9 @@ void __DisplayVblankEndCallback(SceUID threadID, SceUID prevCallbackId) {
+ void __DisplaySetWasPaused() {
+ 	wasPaused = true;
+ 	ResetLagSyncWindow(time_now_d());
++#ifdef __EMSCRIPTEN__
++	g_frameTiming.ClearEmscriptenWaitUntil();
++#endif
+ }
+ 
+ // TODO: Should return 59.997?
+@@ -678,6 +687,10 @@ static void DoFrameIdleTiming() {
+ 	// Give a little extra wiggle room in case the next vblank does more work.
+ 	const double goal = lastFrameTime + (numVBlanksSinceFlip - 1) * scaledVblank - 0.001;
+ 	if (numVBlanksSinceFlip >= 2 && before < goal) {
++#ifdef __EMSCRIPTEN__
++		g_frameTiming.SetEmscriptenWaitUntil(std::min(goal, before + 0.25));
++		return;
++#else
+ 		double cur_time;
+ 		while ((cur_time = time_now_d()) < goal) {
+ #ifdef _WIN32
+@@ -694,6 +707,7 @@ static void DoFrameIdleTiming() {
+ 		if ((DebugOverlay)g_Config.iDebugOverlay == DebugOverlay::FRAME_GRAPH || g_coreCollectDebugStats) {
+ 			DisplayNotifySleep(time_now_d() - before);
+ 		}
++#endif
+ 	}
+ }
+ 
 diff --git a/Core/HW/Camera.cpp b/Core/HW/Camera.cpp
 index 48d7c77..5835203 100644
 --- a/Core/HW/Camera.cpp
@@ -1083,10 +1202,10 @@ index 061ffdc..1dab788 100644
  		renderManager_->ThreadEnd();
  	}
 diff --git a/SDL/SDLMain.cpp b/SDL/SDLMain.cpp
-index 7cb429a..d9a74be 100644
+index 7cb429a..7b773d5 100644
 --- a/SDL/SDLMain.cpp
 +++ b/SDL/SDLMain.cpp
-@@ -20,11 +20,21 @@ SDLJoystick *joystick = NULL;
+@@ -20,11 +20,22 @@ SDLJoystick *joystick = NULL;
  #include <algorithm>
  #include <cmath>
  #include <csignal>
@@ -1100,6 +1219,7 @@ index 7cb429a..d9a74be 100644
 +#include <emscripten/emscripten.h>
 +void PPSSPP_ReportEmscriptenCrash(const char *reason);
 +void PPSSPP_MarkEmscriptenExited();
++void PPSSPP_FlushMainThreadClosures();
 +#ifndef PPSSPP_WASM_MAIN_LOOP_FPS
 +#define PPSSPP_WASM_MAIN_LOOP_FPS 60
 +#endif
@@ -1110,7 +1230,16 @@ index 7cb429a..d9a74be 100644
  #include "ext/portable-file-dialogs/portable-file-dialogs.h"
  #endif
  
-@@ -892,7 +902,7 @@ bool System_MakeRequest(SystemRequestType type, int requestId, const std::string
+@@ -73,6 +84,8 @@ SDLJoystick *joystick = NULL;
+ #include "Core/Core.h"
+ #include "Core/Config.h"
+ #include "Core/ConfigValues.h"
++#include "Core/FrameTiming.h"
++#include "Core/HLE/sceDisplay.h"
+ #include "Core/HLE/sceUsbMic.h"
+ #include "UI/AudioCommon.h"
+ #include "SDLGLGraphicsContext.h"
+@@ -892,7 +905,7 @@ bool System_MakeRequest(SystemRequestType type, int requestId, const std::string
  		DarwinFileSystemServices::presentDirectoryPanel(callback, /* allowFiles = */ false, /* allowDirectories = */ true);
  		return true;
  	}
@@ -1119,7 +1248,7 @@ index 7cb429a..d9a74be 100644
  	case SystemRequestType::BROWSE_FOR_IMAGE:
  	{
  		// TODO: Add non-blocking support.
-@@ -1075,6 +1085,12 @@ void System_LaunchUrl(LaunchUrlType urlType, std::string_view url) {
+@@ -1075,6 +1088,12 @@ void System_LaunchUrl(LaunchUrlType urlType, std::string_view url) {
  		WebWifiConfig conf;
  		webWifiCreate(&conf, NULL, std::string(url).c_str(), uuid, 0);
  		webWifiShow(&conf, NULL);
@@ -1132,7 +1261,7 @@ index 7cb429a..d9a74be 100644
  #elif defined(MOBILE_DEVICE)
  		INFO_LOG(Log::System, "Would have gone to %.*s but LaunchBrowser is not implemented on this platform", STR_VIEW(url));
  #elif defined(_WIN32)
-@@ -1304,7 +1320,11 @@ int64_t System_GetPropertyInt(SystemProperty prop) {
+@@ -1304,7 +1323,11 @@ int64_t System_GetPropertyInt(SystemProperty prop) {
  float System_GetPropertyFloat(SystemProperty prop) {
  	switch (prop) {
  	case SYSPROP_DISPLAY_REFRESH_RATE:
@@ -1144,7 +1273,7 @@ index 7cb429a..d9a74be 100644
  	case SYSPROP_DISPLAY_DPI:
  		return (g_ForcedDPI == 0.0f ? g_DesktopDPI : g_ForcedDPI) * 96.0;
  	case SYSPROP_DISPLAY_SAFE_INSET_LEFT:
-@@ -1355,7 +1375,11 @@ bool System_GetPropertyBool(SystemProperty prop) {
+@@ -1355,7 +1378,11 @@ bool System_GetPropertyBool(SystemProperty prop) {
  		return false;
  #endif
  	case SYSPROP_CAN_JIT:
@@ -1156,7 +1285,7 @@ index 7cb429a..d9a74be 100644
  	case SYSPROP_SUPPORTS_OPEN_FILE_IN_EDITOR:
  		return true;  // FileUtil.cpp: OpenFileInEditor
  #ifndef HTTPS_NOT_AVAILABLE
-@@ -1367,7 +1391,7 @@ case SYSPROP_HAS_FOLDER_BROWSER:
+@@ -1367,7 +1394,7 @@ case SYSPROP_HAS_FOLDER_BROWSER:
  case SYSPROP_HAS_FILE_BROWSER:
  #if PPSSPP_PLATFORM(MAC)
  		return true;
@@ -1165,7 +1294,7 @@ index 7cb429a..d9a74be 100644
  		return false;
  #else
  		return pfd::settings::available();
-@@ -1379,7 +1403,11 @@ case SYSPROP_HAS_FILE_BROWSER:
+@@ -1379,7 +1406,11 @@ case SYSPROP_HAS_FILE_BROWSER:
  		return false;
  #endif
  	case SYSPROP_CAN_READ_BATTERY_PERCENTAGE:
@@ -1177,7 +1306,7 @@ index 7cb429a..d9a74be 100644
  	case SYSPROP_CAN_GET_FREE_SPACE_FAST:
  		return true;
  	case SYSPROP_ENOUGH_RAM_FOR_FULL_ISO:
-@@ -1409,7 +1437,9 @@ void System_Notify(SystemNotification notification) {
+@@ -1409,7 +1440,9 @@ void System_Notify(SystemNotification notification) {
  }
  
  void UpdateWindowState(SDL_Window *window) {
@@ -1187,7 +1316,32 @@ index 7cb429a..d9a74be 100644
  	if (g_windowState.applyFullScreenNextFrame) {
  		g_windowState.applyFullScreenNextFrame = false;
  		SDL_SetWindowFullscreen(window, g_Config.bFullScreen);
-@@ -1560,6 +1590,28 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
+@@ -1533,6 +1566,24 @@ static bool ProcessGameWindowEvent(const SDL_Event &event) {
+ 	}
+ }
+ 
++static InputKeyCode MapSDLKeyToNativeCode(const SDL_KeyboardEvent &ev) {
++	auto mapped = KeyMapRawSDLtoNative.find((int)ev.key);
++	if (mapped != KeyMapRawSDLtoNative.end() && mapped->second != NKCODE_UNKNOWN) {
++		return mapped->second;
++	}
++	if (ev.key == SDLK_TILDE) {
++		return NKCODE_GRAVE;
++	}
++	switch (ev.scancode) {
++	case SDL_SCANCODE_TAB:
++		return NKCODE_TAB;
++	case SDL_SCANCODE_GRAVE:
++		return NKCODE_GRAVE;
++	default:
++		return NKCODE_UNKNOWN;
++	}
++}
++
+ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputStateTracker *inputTracker) {
+ 	if (ProcessGameWindowEvent(event)) {
+ 		return;
+@@ -1560,6 +1611,28 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
  	if (inputPixelDensity <= 0.0f) {
  		inputPixelDensity = 1.0f;
  	}
@@ -1216,7 +1370,17 @@ index 7cb429a..d9a74be 100644
  	switch (event.type) {
  	case SDL_EVENT_QUIT:
  		g_QuitRequested = 1;
-@@ -1657,7 +1709,11 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
+@@ -1639,6 +1712,9 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
+ 
+ 	case SDL_EVENT_WINDOW_FOCUS_LOST:
+ 		{
++#ifdef __EMSCRIPTEN__
++			PSP_CoreParameter().fastForward = false;
++#endif
+ 			Audio_SetWindowFocused(false);
+ 			if (g_Config.bPauseOnLostFocus && GetUIState() == UISTATE_INGAME) {
+ 				Core_Break(BreakReason::UIFocus, 0);
+@@ -1657,7 +1733,11 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
  
  	case SDL_EVENT_WINDOW_MINIMIZED:
  	case SDL_EVENT_WINDOW_HIDDEN:
@@ -1228,7 +1392,40 @@ index 7cb429a..d9a74be 100644
  			break;
  	case SDL_EVENT_WINDOW_EXPOSED:
  	case SDL_EVENT_WINDOW_SHOWN:
-@@ -1745,7 +1801,8 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
+@@ -1684,11 +1764,11 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
+ 			int k = event.key.key;
+ 			KeyInput key;
+ 			key.flags = KeyInputFlags::DOWN;
+-			auto mapped = KeyMapRawSDLtoNative.find(k);
+-			if (mapped == KeyMapRawSDLtoNative.end() || mapped->second == NKCODE_UNKNOWN) {
++			const InputKeyCode nativeCode = MapSDLKeyToNativeCode(event.key);
++			if (nativeCode == NKCODE_UNKNOWN) {
+ 				break;
+ 			}
+-			key.keyCode = mapped->second;
++			key.keyCode = nativeCode;
+ 			key.deviceId = DEVICE_ID_KEYBOARD;
+ 			NativeKey(key);
+ 
+@@ -1718,13 +1798,14 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
+ 			int k = event.key.key;
+ 			KeyInput key;
+ 			key.flags = KeyInputFlags::UP;
+-			auto mapped = KeyMapRawSDLtoNative.find(k);
+-			if (mapped == KeyMapRawSDLtoNative.end() || mapped->second == NKCODE_UNKNOWN) {
++			const InputKeyCode nativeCode = MapSDLKeyToNativeCode(event.key);
++			if (nativeCode == NKCODE_UNKNOWN) {
+ 				break;
+ 			}
+-			key.keyCode = mapped->second;
++			key.keyCode = nativeCode;
+ 			key.deviceId = DEVICE_ID_KEYBOARD;
+ 			NativeKey(key);
++			(void)k;
+ 			break;
+ 		}
+ 	case SDL_EVENT_TEXT_INPUT:
+@@ -1745,7 +1826,8 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
  			int w, h;
  			SDL_GetWindowSize(window, &w, &h);
  			TouchInput input{};
@@ -1238,7 +1435,7 @@ index 7cb429a..d9a74be 100644
  			input.x = event.tfinger.x * w * inputPixelDensity * g_display.dpi_scale_x;
  			input.y = event.tfinger.y * h * inputPixelDensity * g_display.dpi_scale_y;
  			input.flags = TouchInputFlags::MOVE;
-@@ -1758,7 +1815,8 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
+@@ -1758,7 +1840,8 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
  			int w, h;
  			SDL_GetWindowSize(window, &w, &h);
  			TouchInput input{};
@@ -1248,7 +1445,7 @@ index 7cb429a..d9a74be 100644
  			input.x = event.tfinger.x * w * inputPixelDensity * g_display.dpi_scale_x;
  			input.y = event.tfinger.y * h * inputPixelDensity * g_display.dpi_scale_y;
  			input.flags = TouchInputFlags::DOWN;
-@@ -1777,7 +1835,8 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
+@@ -1777,7 +1860,8 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
  			int w, h;
  			SDL_GetWindowSize(window, &w, &h);
  			TouchInput input{};
@@ -1258,7 +1455,7 @@ index 7cb429a..d9a74be 100644
  			input.x = event.tfinger.x * w * inputPixelDensity * g_display.dpi_scale_x;
  			input.y = event.tfinger.y * h * inputPixelDensity * g_display.dpi_scale_y;
  			input.flags = TouchInputFlags::UP;
-@@ -2045,6 +2104,107 @@ void UpdateSDLCursor() {
+@@ -2045,6 +2129,164 @@ void UpdateSDLCursor() {
  #endif
  }
  
@@ -1278,16 +1475,25 @@ index 7cb429a..d9a74be 100644
 +	System_ApplyFullscreenState();
 +}
 +
-+static void UpdateEmscriptenMainLoopTiming() {
++static void UpdateEmscriptenMainLoopTiming(double targetWaitSec = -1.0, bool fastForwardMode = false) {
 +#if PPSSPP_WASM_MAIN_LOOP_FPS >= 0
 +	const int fps = EmscriptenMainLoopFPS();
-+	const int timeoutMs = std::max(1, (int)(1000.0f / fps));
++	int timeoutMs = std::max(1, (int)(1000.0f / fps));
++	if (fastForwardMode) {
++		timeoutMs = 1;
++	} else if (targetWaitSec > 0.0) {
++		// Cap wait slices to 16 ms so browser input/UI stays responsive even for 20/30 FPS games.
++		timeoutMs = std::clamp((int)std::ceil(targetWaitSec * 1000.0), 1, 16);
++	}
 +	int mode = 0;
 +	int interval = 0;
 +	emscripten_get_main_loop_timing(&mode, &interval);
 +	if (mode != EM_TIMING_SETTIMEOUT || interval != timeoutMs) {
 +		emscripten_set_main_loop_timing(EM_TIMING_SETTIMEOUT, timeoutMs);
 +	}
++#else
++	(void)targetWaitSec;
++	(void)fastForwardMode;
 +#endif
 +}
 +
@@ -1298,13 +1504,16 @@ index 7cb429a..d9a74be 100644
 +	NativeApplication *app;
 +};
 +
++static bool IsEmscriptenGameActiveForPacing() {
++	return (GetUIState() == UISTATE_INGAME) && !Core_IsStepping() &&
++		PSP_IsInited() && PSP_GetBootState() == BootState::Complete && coreState != CORE_RUNTIME_ERROR;
++}
++
 +static void EmscriptenMainLoop(void *arg) {
 +	auto *state = (EmscriptenMainLoopState *)arg;
 +	SDL_Window *window = state->window;
 +	GraphicsContext *graphicsContext = state->graphicsContext;
 +	InputStateTracker *inputTracker = state->inputTracker;
-+
-+	UpdateEmscriptenMainLoopTiming();
 +
 +	{
 +		SDL_Event event;
@@ -1326,8 +1535,48 @@ index 7cb429a..d9a74be 100644
 +		return;
 +	}
 +
++	const bool inGameActive = IsEmscriptenGameActiveForPacing();
++	const int limitFps = inGameActive ? __DisplayGetFrameTimingLimit() : 60;
++	if (!inGameActive || limitFps == 0) {
++		g_frameTiming.ClearEmscriptenWaitUntil();
++	}
++
++	if (inGameActive && limitFps > 0) {
++		const double now = time_now_d();
++		const double waitUntil = g_frameTiming.GetEmscriptenWaitUntil();
++		if (waitUntil > 0.0 && now + 0.0008 < waitUntil) {
++			PPSSPP_FlushMainThreadClosures();
++			UpdateEmscriptenMainLoopTiming(waitUntil - now, false);
++			return;
++		}
++		g_frameTiming.ClearEmscriptenWaitUntil();
++	}
++
++	const double loopStart = time_now_d();
++	const int maxIters = (inGameActive && (limitFps == 0 || limitFps > 60)) ? 4 : 1;
 +	try {
-+		NativeFrame(graphicsContext);
++		for (int iter = 0; iter < maxIters; ++iter) {
++			NativeFrame(graphicsContext);
++			if (g_QuitRequested || g_RestartRequested) {
++				break;
++			}
++			graphicsContext->ThreadFrameAvailable();
++			if (iter + 1 >= maxIters) {
++				break;
++			}
++			const bool stillActive = IsEmscriptenGameActiveForPacing();
++			const int curLimit = stillActive ? __DisplayGetFrameTimingLimit() : 60;
++			if (!stillActive || (curLimit > 0 && curLimit <= 60)) {
++				break;
++			}
++			if (curLimit > 0 && time_now_d() + 0.0008 < g_frameTiming.GetEmscriptenWaitUntil()) {
++				break;
++			}
++			g_frameTiming.ClearEmscriptenWaitUntil();
++			if (time_now_d() - loopStart >= 0.012) {
++				break;
++			}
++		}
 +	} catch (const std::exception &e) {
 +		fprintf(stderr, "Uncaught exception in PPSSPP frame loop: %s\n", e.what());
 +		PPSSPP_ReportEmscriptenCrash(e.what());
@@ -1349,10 +1598,15 @@ index 7cb429a..d9a74be 100644
 +		return;
 +	}
 +
++	const bool postGameActive = IsEmscriptenGameActiveForPacing();
++	const int postLimitFps = postGameActive ? __DisplayGetFrameTimingLimit() : 60;
++	const bool fastForwardMode = postGameActive && (postLimitFps == 0 || postLimitFps > 60);
++	const double pendingWait = postGameActive && postLimitFps > 0 ? (g_frameTiming.GetEmscriptenWaitUntil() - time_now_d()) : -1.0;
++	UpdateEmscriptenMainLoopTiming(pendingWait, fastForwardMode);
++
 +	UpdateTextFocus(window);
 +	UpdateSDLCursor();
 +	inputTracker->MouseCaptureControl(window);
-+	graphicsContext->ThreadFrameAvailable();
 +
 +	{
 +		std::lock_guard<std::mutex> guard(g_mutexWindow);
@@ -1366,7 +1620,7 @@ index 7cb429a..d9a74be 100644
  #ifdef _WIN32
  #undef main
  #endif
-@@ -2096,6 +2256,9 @@ int main(int argc, char *argv[]) {
+@@ -2096,6 +2338,9 @@ int main(int argc, char *argv[]) {
  #ifdef SDL_HINT_TOUCH_MOUSE_EVENTS
  	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
  #endif
@@ -1376,7 +1630,7 @@ index 7cb429a..d9a74be 100644
  
  	// SDL's automatic pick between Wayland and X11 doesn't always land on Wayland even in a
  	// Wayland session, and going through XWayland instead costs us scaling and input quality.
-@@ -2171,6 +2334,25 @@ int main(int argc, char *argv[]) {
+@@ -2171,6 +2416,25 @@ int main(int argc, char *argv[]) {
  	// TODO: support multiple displays correctly
  	int displayCount = 0;
  	SDL_DisplayID *displayIDs = SDL_GetDisplays(&displayCount);
@@ -1402,7 +1656,7 @@ index 7cb429a..d9a74be 100644
  	if (!displayIDs || displayCount == 0) {
  		fprintf(stderr, "Could not enumerate displays: %s\n", SDL_GetError());
  		return 1;
-@@ -2185,6 +2367,7 @@ int main(int argc, char *argv[]) {
+@@ -2185,6 +2449,7 @@ int main(int argc, char *argv[]) {
  	g_DesktopHeight = displayMode->h;
  	g_RefreshRate = displayMode->refresh_rate;
  	SDL_free(displayIDs);
@@ -1410,7 +1664,7 @@ index 7cb429a..d9a74be 100644
  
  	// TODO: Should only call this if we actually intend to use OpenGL.
  	SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
-@@ -2464,7 +2647,9 @@ int main(int argc, char *argv[]) {
+@@ -2464,7 +2729,9 @@ int main(int argc, char *argv[]) {
  	}
  
  	char iconPath[PATH_MAX];
@@ -1421,7 +1675,7 @@ index 7cb429a..d9a74be 100644
  	snprintf(iconPath, PATH_MAX, "%sui_images/icon.png", ASSETS_DIR);
  	if (access(iconPath, F_OK) != 0)
  		snprintf(iconPath, PATH_MAX, "%sassets/ui_images/icon.png", SDL_GetBasePath() ? SDL_GetBasePath() : "");
-@@ -2530,7 +2715,7 @@ int main(int argc, char *argv[]) {
+@@ -2530,7 +2797,7 @@ int main(int argc, char *argv[]) {
  		}
  	}
  
@@ -1430,7 +1684,7 @@ index 7cb429a..d9a74be 100644
  	// linux SDL_GetPowerInfo asks upower on dbus for power information by default, can cause DrawFPS() in DebugOverlay.cpp to block and affect frame pacing
  	bool stop_battery_poll_thread = false;
  	double last_battery_poll = 0;
-@@ -2555,6 +2740,23 @@ int main(int argc, char *argv[]) {
+@@ -2555,6 +2822,23 @@ int main(int argc, char *argv[]) {
  	kick_battery_poll_thread();
  #endif
  
@@ -1454,7 +1708,7 @@ index 7cb429a..d9a74be 100644
  	const bool needsSeparateEmuThread = graphicsContext->NeedsSeparateEmuThread();
  	if (!needsSeparateEmuThread) {
  		// Vulkan mode uses this.
-@@ -2656,6 +2858,7 @@ int main(int argc, char *argv[]) {
+@@ -2656,6 +2940,7 @@ int main(int argc, char *argv[]) {
  	battery_poll_thread.join();
  	SDL_DestroySemaphore(battery_poll_thread_sema);
  #endif
@@ -1463,7 +1717,7 @@ index 7cb429a..d9a74be 100644
  	delete joystick;
  
 diff --git a/UI/NativeApp.cpp b/UI/NativeApp.cpp
-index 6098a92..38c89cd 100644
+index 6098a92..d45d4d6 100644
 --- a/UI/NativeApp.cpp
 +++ b/UI/NativeApp.cpp
 @@ -25,6 +25,13 @@
@@ -1499,7 +1753,7 @@ index 6098a92..38c89cd 100644
  #if PPSSPP_PLATFORM(IOS) || PPSSPP_PLATFORM(MAC)
  	// Packed assets are included in app
  	g_VFS.Register("", new DirectoryReader(Path(external_dir)));
-@@ -2105,6 +2117,262 @@ void System_RunOnMainThread(std::function<void()> func) {
+@@ -2105,6 +2117,298 @@ void System_RunOnMainThread(std::function<void()> func) {
  	g_pendingClosures.push_back(std::move(func));
  }
  
@@ -1517,6 +1771,21 @@ index 6098a92..38c89cd 100644
 +
 +void PPSSPP_MarkEmscriptenExited() {
 +	g_emscriptenExited = true;
++}
++
++void PPSSPP_FlushMainThreadClosures() {
++	std::vector<std::function<void()>> toRun;
++	{
++		std::lock_guard<std::mutex> lock(g_pendingMutex);
++		if (g_pendingClosures.empty()) {
++			return;
++		}
++		toRun = std::move(g_pendingClosures);
++		g_pendingClosures.clear();
++	}
++	for (auto &item : toRun) {
++		item();
++	}
 +}
 +
 +extern "C" {
@@ -1707,6 +1976,14 @@ index 6098a92..38c89cd 100644
 +	NativeAxis(&axis, 1);
 +}
 +
++EMSCRIPTEN_KEEPALIVE void PPSSPP_ReleaseAllKeys() {
++	System_RunOnMainThread([]() {
++		g_controlMapper.ReleaseAll();
++		PSP_CoreParameter().fastForward = false;
++		g_modifiersPressed = KeyModifier{};
++	});
++}
++
 +EMSCRIPTEN_KEEPALIVE const char *PPSSPP_GetRuntimeStatusJson() {
 +	static std::string cached;
 +	float vps = 0.0f, fps = 0.0f, actualFps = 0.0f;
@@ -1739,6 +2016,19 @@ index 6098a92..38c89cd 100644
 +	w.writeBool("booting", bootState == BootState::Booting);
 +	w.writeBool("bootFailed", bootState == BootState::Failed);
 +	w.writeBool("paused", inited && Core_IsStepping());
++	w.writeBool("fastForward", inited && PSP_CoreParameter().fastForward);
++	w.writeInt("fpsLimit", inited ? (int)PSP_CoreParameter().fpsLimit : 0);
++	int altSpeedPercent = 100;
++	if (inited) {
++		if (PSP_CoreParameter().fpsLimit == FPSLimit::CUSTOM1) {
++			altSpeedPercent = g_Config.iAltSpeedPercent1;
++		} else if (PSP_CoreParameter().fpsLimit == FPSLimit::CUSTOM2) {
++			altSpeedPercent = g_Config.iAltSpeedPercent2;
++		} else if (PSP_CoreParameter().fpsLimit == FPSLimit::ANALOG) {
++			altSpeedPercent = (PSP_CoreParameter().analogFpsLimit * 100 + 30) / 60;
++		}
++	}
++	w.writeInt("altSpeedPercent", altSpeedPercent);
 +	w.writeBool("crashed", crashed);
 +	w.writeString("crashReason", crashReason);
 +	w.writeBool("exited", g_emscriptenExited);

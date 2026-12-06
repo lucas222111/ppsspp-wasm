@@ -95,6 +95,7 @@ const el = {
 
 const state = {
   runtimeReady: false,
+  inGame: false,
   aborted: false,
   exited: false,
   crashed: false,
@@ -1160,15 +1161,24 @@ function startStatusPolling() {
           );
         }
       } else if (s.inGame) {
+        state.inGame = true;
         hideCrashBanner();
         state.crashDismissedKey = '';
         const label = s.discId ? `${s.title || 'PSP Game'} (${s.discId})` : (s.title || 'Running Game');
         el.activeGameLabel.textContent = s.paused ? `${label} · Paused` : label;
         el.fpsBadge.hidden = false;
-        el.fpsBadge.textContent = `${Math.round(s.actualFps || s.fps || 0)} FPS`;
+        const baseFps = `${Math.round(s.actualFps || s.fps || 0)} FPS`;
+        if (s.fastForward) {
+          el.fpsBadge.textContent = `${baseFps} · FF`;
+        } else if (s.fpsLimit && s.fpsLimit !== 0) {
+          el.fpsBadge.textContent = `${baseFps} · ${s.altSpeedPercent === 0 ? 'Max' : `${s.altSpeedPercent}%`}`;
+        } else {
+          el.fpsBadge.textContent = baseFps;
+        }
         el.statusBadge.textContent = s.paused ? 'Paused' : 'In Game';
         el.statusBadge.className = s.paused ? 'badge badge-warn' : 'badge badge-ok';
       } else {
+        state.inGame = false;
         hideCrashBanner();
         state.crashDismissedKey = '';
         el.activeGameLabel.textContent = `PPSSPP Menu · ${s.version || 'v1.20.4-5653-wasm'}`;
@@ -1371,7 +1381,55 @@ function wireEvents() {
   const { closeDrawer } = setupDrawer();
   setupVirtualPad();
 
-  el.canvas.addEventListener('click', () => el.canvas.focus());
+  const focusCanvas = () => el.canvas.focus({ preventScroll: true });
+
+  el.canvas.addEventListener('click', focusCanvas);
+  el.stageContainer.addEventListener('pointerdown', (e) => {
+    if (!e.target.closest('button, select, input, dialog')) {
+      focusCanvas();
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (document.querySelector('dialog[open]')) return;
+    if (document.activeElement === el.canvas && e.code === 'Tab') {
+      // Keep Tab inside the emulator canvas so Chrome doesn't steal focus mid-hold.
+      e.preventDefault();
+      return;
+    }
+    const tag = document.activeElement?.tagName;
+    if (state.inGame && (e.code === 'Tab' || e.code === 'Backquote') && (!document.activeElement || tag === 'BODY')) {
+      if (e.code === 'Tab') e.preventDefault();
+      focusCanvas();
+      el.canvas.dispatchEvent(new KeyboardEvent('keydown', {
+        key: e.key,
+        code: e.code,
+        location: e.location,
+        repeat: e.repeat,
+        ctrlKey: e.ctrlKey,
+        shiftKey: e.shiftKey,
+        altKey: e.altKey,
+        metaKey: e.metaKey,
+        bubbles: true,
+        cancelable: true,
+      }));
+    }
+  }, { capture: true });
+
+  const releaseAllKeys = () => ccallSafe('PPSSPP_ReleaseAllKeys', null, [], []);
+  el.canvas.addEventListener('blur', releaseAllKeys);
+  window.addEventListener('blur', releaseAllKeys);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) releaseAllKeys();
+  });
+
+  for (const dlg of document.querySelectorAll('dialog')) {
+    dlg.addEventListener('close', () => {
+      if (!document.querySelector('dialog[open]')) {
+        focusCanvas();
+      }
+    });
+  }
 
   let pendingGamePickerPrompt = false;
   document.getElementById('quick-import-game-btn').addEventListener('click', () => {
@@ -1465,6 +1523,7 @@ function wireEvents() {
     state.paused = next;
     el.btnPause.setAttribute('aria-pressed', String(next));
     el.btnPause.textContent = next ? 'Resume' : 'Pause';
+    focusCanvas();
   });
   el.btnReset.addEventListener('click', () => {
     if (state.aborted || state.exited || !state.runtimeReady) {
@@ -1474,6 +1533,7 @@ function wireEvents() {
     hideCrashBanner();
     state.crashDismissedKey = '';
     ccallSafe('PPSSPP_ResetGame', null, [], []);
+    focusCanvas();
   });
   el.btnHardReset.addEventListener('click', () => performHardReset(false));
   el.btnStop.addEventListener('click', () => {
@@ -1484,6 +1544,7 @@ function wireEvents() {
     hideCrashBanner();
     state.crashDismissedKey = '';
     ccallSafe('PPSSPP_StopGame', null, [], []);
+    focusCanvas();
   });
   el.btnXmb.addEventListener('click', () => {
     if (state.aborted || state.exited || !state.runtimeReady) {
@@ -1523,15 +1584,19 @@ function wireEvents() {
   el.btnSaveState.addEventListener('click', () => {
     const slot = Number(el.slotSelect.value) || 0;
     ccallSafe('PPSSPP_SaveStateSlot', null, ['number'], [slot]);
+    focusCanvas();
   });
   el.btnLoadState.addEventListener('click', () => {
     const slot = Number(el.slotSelect.value) || 0;
     ccallSafe('PPSSPP_LoadStateSlot', null, ['number'], [slot]);
+    focusCanvas();
   });
+  el.slotSelect.addEventListener('change', focusCanvas);
   el.btnTouchPad.addEventListener('click', () => {
     const next = el.virtualPad.hidden;
     el.virtualPad.hidden = !next;
     el.btnTouchPad.setAttribute('aria-pressed', String(next));
+    focusCanvas();
   });
   el.btnScreenshot.addEventListener('click', () => {
     const capture = () => {
@@ -1547,13 +1612,17 @@ function wireEvents() {
       requestAnimationFrame(capture);
     }
   });
-  el.btnSyncMemstick.addEventListener('click', () => persistMemstickToOPFS({ force: true }));
+  el.btnSyncMemstick.addEventListener('click', () => {
+    persistMemstickToOPFS({ force: true });
+    focusCanvas();
+  });
   el.btnFullscreen.addEventListener('click', async () => {
     if (!document.fullscreenElement) {
       await el.stageContainer.requestFullscreen?.();
     } else {
       await document.exitFullscreen?.();
     }
+    focusCanvas();
   });
   document.addEventListener('fullscreenchange', () => {
     el.btnFullscreen.setAttribute('aria-pressed', String(Boolean(document.fullscreenElement)));
