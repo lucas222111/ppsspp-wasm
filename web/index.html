@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <title>PPSSPP Web · v1.20.4-5653 WASM</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">PSP</div>
+      <div class="brand-text">
+        <h1>PPSSPP Web</h1>
+        <p class="subtitle">v1.20.4-5653 · WebAssembly + WebGL 2</p>
+      </div>
+    </div>
+
+    <div class="runtime-badges" aria-live="polite">
+      <span id="isolation-badge" class="badge badge-neutral">Checking isolation…</span>
+      <span id="status-badge" class="badge badge-neutral">Booting WASM…</span>
+      <span id="fps-badge" class="badge badge-mono" hidden>0 FPS</span>
+    </div>
+
+    <div class="header-actions">
+      <button type="button" id="open-import-btn" class="btn btn-primary" command="show-modal" commandfor="import-dialog">
+        Import Games / Files
+      </button>
+      <button type="button" id="toggle-library-btn" class="btn" aria-expanded="false" aria-controls="library-drawer">
+        Library (<span id="library-count">0</span>)
+      </button>
+      <button type="button" id="open-memstick-btn" class="btn" command="show-modal" commandfor="memstick-dialog">
+        Memory Stick
+      </button>
+      <button type="button" id="open-controls-btn" class="btn" command="show-modal" commandfor="controls-dialog">
+        Controls
+      </button>
+    </div>
+  </header>
+
+  <main class="workspace" id="main-workspace">
+    <section class="stage-section" aria-label="Emulator display">
+      <div class="toolbar-wrap">
+        <div class="emulator-toolbar" id="emulator-toolbar" role="toolbar" aria-label="Emulator controls" aria-controls="canvas">
+          <div class="toolbar-group" role="group" aria-label="Playback">
+            <button type="button" id="btn-pause" class="tool-btn" aria-pressed="false" tabindex="0">Pause</button>
+            <button type="button" id="btn-reset" class="tool-btn" tabindex="-1">Reset</button>
+            <button type="button" id="btn-hard-reset" class="tool-btn tool-btn-warn" tabindex="-1" title="Reboot the WASM core even if a game crashed or froze">Hard Reset</button>
+            <button type="button" id="btn-stop" class="tool-btn" tabindex="-1">Menu</button>
+            <button type="button" id="btn-xmb" class="tool-btn" tabindex="-1" title="Launch PSP System Menu (XMB)">XMB</button>
+          </div>
+          <div class="toolbar-sep" role="separator" aria-orientation="vertical"></div>
+          <div class="toolbar-group" role="group" aria-label="Save states">
+            <label for="slot-select" class="sr-only">Save state slot</label>
+            <select id="slot-select" class="tool-select" tabindex="-1" aria-label="Save state slot">
+              <option value="0">Slot 1</option>
+              <option value="1">Slot 2</option>
+              <option value="2">Slot 3</option>
+              <option value="3">Slot 4</option>
+              <option value="4">Slot 5</option>
+            </select>
+            <button type="button" id="btn-save-state" class="tool-btn" tabindex="-1">Save</button>
+            <button type="button" id="btn-load-state" class="tool-btn" tabindex="-1">Load</button>
+          </div>
+          <div class="toolbar-sep" role="separator" aria-orientation="vertical"></div>
+          <div class="toolbar-group" role="group" aria-label="Display and audio">
+            <button type="button" id="btn-touch-pad" class="tool-btn" aria-pressed="false" tabindex="-1">Virtual Pad</button>
+            <button type="button" id="btn-screenshot" class="tool-btn" tabindex="-1">Screenshot</button>
+            <button type="button" id="btn-sync-memstick" class="tool-btn" tabindex="-1">Sync Saves</button>
+            <button type="button" id="btn-fullscreen" class="tool-btn" aria-pressed="false" tabindex="-1">Fullscreen</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="stage-container" id="stage-container">
+        <canvas id="canvas" tabindex="0" width="960" height="544" aria-label="PPSSPP emulator canvas"></canvas>
+
+        <div id="crash-banner" class="crash-banner" role="alert" hidden>
+          <div class="crash-banner-text">
+            <strong id="crash-title">Emulator encountered an error</strong>
+            <span id="crash-reason">The running game stopped or crashed.</span>
+          </div>
+          <div class="crash-banner-actions">
+            <button type="button" id="crash-reset-btn" class="btn btn-sm btn-primary">Reset Game</button>
+            <button type="button" id="crash-menu-btn" class="btn btn-sm">Return to Menu</button>
+            <button type="button" id="crash-hard-reset-btn" class="btn btn-sm btn-danger">Hard Reset Core</button>
+            <button type="button" id="crash-dismiss-btn" class="btn btn-sm">Dismiss</button>
+          </div>
+        </div>
+
+        <div id="boot-overlay" class="boot-overlay" role="status" aria-live="polite">
+          <div class="boot-card">
+            <p id="boot-message" class="boot-title">Initializing PPSSPP WebAssembly core…</p>
+            <progress id="boot-progress" class="styled-progress" aria-label="WASM initialization progress"></progress>
+            <p id="boot-detail" class="boot-detail">Loading WebGL 2 context &amp; PSP assets</p>
+          </div>
+        </div>
+
+        <div id="drop-overlay" class="drop-overlay" hidden aria-hidden="true">
+          <div class="drop-overlay-box">
+            <p class="drop-overlay-title">Drop PSP Games or Files</p>
+            <p class="drop-overlay-sub">.iso · .cso · .chd · .pbp · .elf · .prx · .ppst · .ini · .db</p>
+          </div>
+        </div>
+
+        <div id="virtual-pad" class="virtual-pad" hidden aria-label="Virtual PSP controller">
+          <div class="pad-left">
+            <button type="button" class="pad-shoulder" data-nk="194">L</button>
+            <div class="dpad" role="group" aria-label="D-Pad">
+              <button type="button" class="dpad-btn dpad-up" data-nk="19" aria-label="D-Pad Up">▲</button>
+              <button type="button" class="dpad-btn dpad-left" data-nk="21" aria-label="D-Pad Left">◀</button>
+              <button type="button" class="dpad-btn dpad-right" data-nk="22" aria-label="D-Pad Right">▶</button>
+              <button type="button" class="dpad-btn dpad-down" data-nk="20" aria-label="D-Pad Down">▼</button>
+            </div>
+            <div id="analog-base" class="analog-base" aria-label="Analog stick">
+              <div id="analog-nub" class="analog-nub"></div>
+            </div>
+          </div>
+          <div class="pad-center">
+            <button type="button" class="pad-pill" data-nk="196">SELECT</button>
+            <button type="button" class="pad-pill" data-nk="111" data-kb="1">MENU</button>
+            <button type="button" class="pad-pill" data-nk="197">START</button>
+          </div>
+          <div class="pad-right">
+            <button type="button" class="pad-shoulder" data-nk="195">R</button>
+            <div class="face-buttons" role="group" aria-label="Face buttons">
+              <button type="button" class="face-btn face-tri" data-nk="188" aria-label="Triangle">△</button>
+              <button type="button" class="face-btn face-sq" data-nk="191" aria-label="Square">□</button>
+              <button type="button" class="face-btn face-cir" data-nk="190" aria-label="Circle">○</button>
+              <button type="button" class="face-btn face-x" data-nk="189" aria-label="Cross">✕</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <footer class="status-strip">
+        <div class="status-left">
+          <span id="active-game-label" class="status-game">No game running (PPSSPP Menu)</span>
+        </div>
+        <div class="status-right">
+          <span id="transfer-status" role="status" aria-live="polite">Ready</span>
+          <progress id="transfer-progress" class="styled-progress compact" value="0" max="100" hidden aria-label="File import progress"></progress>
+        </div>
+      </footer>
+    </section>
+
+    <aside class="quick-bar" aria-label="Quick import and games">
+      <div class="quick-bar-header">
+        <h2>Quick Library</h2>
+        <div class="quick-bar-actions">
+          <button type="button" id="quick-import-game-btn" class="btn btn-sm btn-primary">+ Add Game</button>
+          <button type="button" id="quick-import-file-btn" class="btn btn-sm">+ Add File</button>
+        </div>
+      </div>
+      <div id="quick-dropzone" class="quick-dropzone" tabindex="0" role="button" aria-label="Drop games or click to import">
+        <strong>Drop PSP ROMs or files here</strong>
+        <span>ISO, CSO, CHD, PBP, ELF, PRX, or save files</span>
+      </div>
+      <div id="samples-panel" class="samples-panel" hidden>
+        <div class="panel-subheader">
+          <h3>Bundled Test Homebrew</h3>
+        </div>
+        <ul id="samples-list" class="game-list"></ul>
+      </div>
+      <div class="panel-subheader">
+        <h3>Imported Games</h3>
+        <span id="storage-mode-label" class="muted-tag">OPFS</span>
+      </div>
+      <ul id="quick-game-list" class="game-list"></ul>
+    </aside>
+  </main>
+
+  <!-- Navigation Drawer for full library on mobile/desktop -->
+  <dialog class="Drawer" id="library-drawer" aria-label="Game Library Drawer">
+    <div class="Drawer-scroller">
+      <nav class="Drawer-sheet" aria-label="Imported Games Library">
+        <div class="drawer-head">
+          <h2>Game Library</h2>
+          <button type="button" id="drawer-close" class="btn btn-sm" autofocus>Close</button>
+        </div>
+        <search class="drawer-search">
+          <label for="library-search" class="sr-only">Filter imported games</label>
+          <input type="search" id="library-search" placeholder="Filter games…">
+        </search>
+        <div class="drawer-actions">
+          <button type="button" id="drawer-import-btn" class="btn btn-primary btn-sm">Import Game(s)</button>
+          <button type="button" id="drawer-import-folder-btn" class="btn btn-sm">Import Folder</button>
+        </div>
+        <ul id="drawer-game-list" class="game-list drawer-list"></ul>
+      </nav>
+    </div>
+  </dialog>
+
+  <!-- Import Games & Files Modal -->
+  <dialog id="import-dialog" class="modal-dialog" closedby="any" aria-labelledby="import-dialog-title">
+    <div class="dialog-header">
+      <h1 id="import-dialog-title">Import Games &amp; PSP Files</h1>
+      <form method="dialog">
+        <button type="submit" class="btn btn-sm" aria-label="Close import dialog">Close</button>
+      </form>
+    </div>
+    <div class="dialog-body">
+      <div id="modal-dropzone" class="modal-dropzone">
+        <p class="drop-lead">Drag &amp; drop games, homebrew folders, or Memory Stick files here</p>
+        <p class="drop-hint">All files stay local in your browser storage (OPFS / IndexedDB) and mount into PPSSPP's virtual filesystem.</p>
+        <div class="picker-row">
+          <button type="button" id="pick-games-btn" class="btn btn-primary" autofocus>Choose Game File(s)</button>
+          <button type="button" id="pick-folder-btn" class="btn">Choose Game / Save Folder</button>
+          <button type="button" id="pick-any-files-btn" class="btn">Choose Any File(s)</button>
+        </div>
+      </div>
+
+      <div class="import-options">
+        <fieldset class="import-mode-fieldset">
+          <legend>When importing PSP games (.iso, .cso, .chd, .pbp, .elf):</legend>
+          <label class="mode-option">
+            <input type="radio" name="import-mode" value="boot" checked>
+            <span class="mode-copy">
+              <strong>Boot instantly</strong>
+              <small>Import to library and launch right away</small>
+            </span>
+          </label>
+          <label class="mode-option">
+            <input type="radio" name="import-mode" value="ppsspp">
+            <span class="mode-copy">
+              <strong>Install in PPSSPP</strong>
+              <small>Add to PPSSPP Games (/games) and Quick Library without booting</small>
+            </span>
+          </label>
+          <label class="mode-option">
+            <input type="radio" name="import-mode" value="xmb">
+            <span class="mode-copy">
+              <strong>Install in System Menu (XMB)</strong>
+              <small>Install PBPs to ms0:/PSP/GAME/ and ISOs to ms0:/ISO/</small>
+            </span>
+          </label>
+        </fieldset>
+
+        <div class="field-row">
+          <label for="import-target-select">Target destination for non-disc / general files:</label>
+          <select id="import-target-select">
+            <option value="/games">Games Library (/games)</option>
+            <option value="/home/web_user/.config/ppsspp/ISO">ISO (System Menu / XMB ISOs)</option>
+            <option value="/home/web_user/.config/ppsspp/PSP/GAME">PSP/GAME (Homebrew / XMB)</option>
+            <option value="/home/web_user/.config/ppsspp/PSP/SAVEDATA">PSP/SAVEDATA (Game Saves)</option>
+            <option value="/home/web_user/.config/ppsspp/PSP/PPSSPP_STATE">PSP/PPSSPP_STATE (Savestates)</option>
+            <option value="/home/web_user/.config/ppsspp/PSP/CHEATS">PSP/CHEATS (Cheat DBs)</option>
+            <option value="/home/web_user/.config/ppsspp/PSP/TEXTURES">PSP/TEXTURES (Texture Packs)</option>
+            <option value="/home/web_user/.config/ppsspp/PSP/SYSTEM">PSP/SYSTEM (Config / Fonts)</option>
+          </select>
+        </div>
+        <label class="checkbox-row">
+          <input type="checkbox" id="ask-on-drop-checkbox" checked>
+          <span>Ask how to import when dropping files or using + Add Game</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="persist-checkbox" checked>
+          <span>Save imported files to browser storage (persist across reloads)</span>
+        </label>
+      </div>
+
+      <div id="import-log" class="import-log" aria-live="polite"></div>
+    </div>
+
+    <input type="file" id="input-games" multiple accept=".iso,.cso,.chd,.pbp,.elf,.prx,.zip" hidden>
+    <input type="file" id="input-folder" webkitdirectory multiple hidden>
+    <input type="file" id="input-any-files" multiple hidden>
+  </dialog>
+
+  <!-- Memory Stick File Explorer Modal -->
+  <dialog id="memstick-dialog" class="modal-dialog modal-wide" closedby="any" aria-labelledby="memstick-dialog-title">
+    <div class="dialog-header">
+      <h1 id="memstick-dialog-title">Virtual Memory Stick Explorer</h1>
+      <form method="dialog">
+        <button type="submit" class="btn btn-sm" aria-label="Close Memory Stick dialog">Close</button>
+      </form>
+    </div>
+    <div class="dialog-body">
+      <div class="memstick-toolbar">
+        <div class="field-inline">
+          <label for="memstick-dir-select">Directory:</label>
+          <select id="memstick-dir-select">
+            <option value="/games">/games</option>
+            <option value="/home/web_user/.config/ppsspp/PSP/GAME">PSP/GAME (Homebrew / XMB)</option>
+            <option value="/home/web_user/.config/ppsspp/ISO">ISO (XMB / UMD ISOs)</option>
+            <option value="/home/web_user/.config/ppsspp/PSP/SAVEDATA">PSP/SAVEDATA</option>
+            <option value="/home/web_user/.config/ppsspp/PSP/PPSSPP_STATE">PSP/PPSSPP_STATE</option>
+            <option value="/home/web_user/.config/ppsspp/PSP/SYSTEM">PSP/SYSTEM</option>
+            <option value="/home/web_user/.config/ppsspp/PSP/NAND">PSP/NAND (Firmware / Flash)</option>
+            <option value="/home/web_user/.config/ppsspp/PSP/CHEATS">PSP/CHEATS</option>
+            <option value="/home/web_user/.config/ppsspp/PSP/SCREENSHOT">PSP/SCREENSHOT</option>
+          </select>
+        </div>
+        <div class="memstick-actions">
+          <button type="button" id="memstick-import-btn" class="btn btn-sm btn-primary">Import File Here</button>
+          <button type="button" id="memstick-refresh-btn" class="btn btn-sm">Refresh</button>
+          <button type="button" id="memstick-sync-btn" class="btn btn-sm">Persist to Storage</button>
+        </div>
+      </div>
+      <ul id="memstick-file-list" class="memstick-list"></ul>
+    </div>
+    <input type="file" id="input-memstick-file" multiple hidden>
+  </dialog>
+
+  <!-- Controls Help Modal -->
+  <dialog id="controls-dialog" class="modal-dialog" closedby="any" aria-labelledby="controls-dialog-title">
+    <div class="dialog-header">
+      <h1 id="controls-dialog-title">Keyboard, Gamepad &amp; Touch Controls</h1>
+      <form method="dialog">
+        <button type="submit" class="btn btn-sm" aria-label="Close controls dialog">Close</button>
+      </form>
+    </div>
+    <div class="dialog-body">
+      <p>Click the emulator canvas to route keyboard input to PPSSPP. Standard USB/Bluetooth gamepads are detected automatically via the browser Gamepad API and SDL3.</p>
+      <dl class="keymap-grid">
+        <dt>Arrow Keys</dt><dd>D-Pad</dd>
+        <dt>Z / X</dt><dd>Cross (✕) / Circle (○)</dd>
+        <dt>A / S</dt><dd>Square (□) / Triangle (△)</dd>
+        <dt>Q / W</dt><dd>L Trigger / R Trigger</dd>
+        <dt>Space</dt><dd>START</dd>
+        <dt>V / Enter</dt><dd>SELECT</dd>
+        <dt>Esc</dt><dd>PPSSPP Pause Menu</dd>
+        <dt>I / J / K / L</dt><dd>Analog Stick</dd>
+      </dl>
+    </div>
+  </dialog>
+
+  <!-- Quick Import Action Picker Modal -->
+  <dialog id="import-choice-dialog" class="modal-dialog" closedby="any" aria-labelledby="import-choice-title">
+    <div class="dialog-header">
+      <h1 id="import-choice-title">How would you like to import?</h1>
+      <button type="button" id="choice-cancel-btn" class="btn btn-sm">Cancel</button>
+    </div>
+    <div class="dialog-body">
+      <p id="import-choice-summary" class="drop-lead">Selected file</p>
+      <div class="choice-cards">
+        <button type="button" id="choice-boot-btn" class="choice-card choice-card-primary" autofocus>
+          <strong>Boot Instantly</strong>
+          <span>Mount into PPSSPP Library and launch immediately</span>
+        </button>
+        <button type="button" id="choice-ppsspp-btn" class="choice-card">
+          <strong>Install in PPSSPP</strong>
+          <span>Install into PPSSPP Games (/games) and Quick Library without booting</span>
+        </button>
+        <button type="button" id="choice-xmb-btn" class="choice-card">
+          <strong>Install in System Menu (XMB)</strong>
+          <span>Install PBPs into ms0:/PSP/GAME/ and ISOs into ms0:/ISO/ for Homebrew &amp; Demos / PSP XMB</span>
+        </button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- System Menu (XMB) Firmware Info Modal -->
+  <dialog id="xmb-info-dialog" class="modal-dialog" closedby="any" aria-labelledby="xmb-info-title">
+    <div class="dialog-header">
+      <h1 id="xmb-info-title">PSP System Menu (XMB)</h1>
+      <form method="dialog">
+        <button type="submit" class="btn btn-sm">Close</button>
+      </form>
+    </div>
+    <div class="dialog-body">
+      <p id="xmb-info-status">PSP 6.61 firmware (<code>vshmain.prx</code>) is not installed yet.</p>
+      <p class="drop-hint">Games installed with <strong>Install in System Menu (XMB)</strong> are placed in <code>ms0:/PSP/GAME/&lt;Title&gt;/EBOOT.PBP</code> and <code>ms0:/ISO/</code>. They appear in PPSSPP's <strong>Homebrew &amp; Demos</strong> tab and Quick Library right away. To boot the official Sony PSP XMB UI, import a PSP 6.61 firmware <code>EBOOT.PBP</code> updater below.</p>
+      <div class="picker-row">
+        <button type="button" id="xmb-import-fw-btn" class="btn btn-primary" autofocus>Import 6.61 Firmware EBOOT.PBP</button>
+        <button type="button" id="xmb-launch-anyway-btn" class="btn" hidden>Launch XMB Now</button>
+      </div>
+    </div>
+    <input type="file" id="input-firmware" accept=".pbp" hidden>
+  </dialog>
+
+  <script src="./coi-serviceworker.js"></script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+{
+  "samples": [
+    {
+      "name": "celshading.pbp",
+      "size": 57996,
+      "url": "./samples/celshading.pbp"
+    },
+    {
+      "name": "cube.cso",
+      "size": 45661,
+      "url": "./samples/cube.cso"
+    },
+    {
+      "name": "cube.iso",
+      "size": 468992,
+      "url": "./samples/cube.iso"
+    },
+    {
+      "name": "HelloWorldPSP.pbp",
+      "size": 77924,
+      "url": "./samples/HelloWorldPSP.pbp"
+    },
+    {
+      "name": "minifire.pbp",
+      "size": 671,
+      "url": "./samples/minifire.pbp"
+    }
+  ]
+}

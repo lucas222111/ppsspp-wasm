@@ -1,0 +1,1884 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ff47cce..fec1589 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -99,8 +99,22 @@ if(${CMAKE_SYSTEM_NAME} MATCHES "Android")
+ 	set(ANDROID ON)
+ endif()
+ 
++if(${CMAKE_SYSTEM_NAME} MATCHES "Emscripten")
++	set(EMSCRIPTEN ON)
++	set(X86_DEVICE OFF)
++	set(X86_64_DEVICE OFF)
++	set(X86 OFF CACHE BOOL "" FORCE)
++	set(X86_64 OFF CACHE BOOL "" FORCE)
++	set(USING_EGL OFF)
++	set(USING_GLES2 ON)
++	set(VULKAN OFF)
++	set(USING_X11_VULKAN OFF)
++	set(USE_WAYLAND_WSI OFF)
++	set(HTTPS_NOT_AVAILABLE ON)
++endif()
++
+ # We only support Vulkan on Unix, macOS (by MoltenVK), Android and Windows.
+-if(ANDROID OR WIN32 OR (UNIX AND NOT ARM_NO_VULKAN))
++if((ANDROID OR WIN32 OR (UNIX AND NOT ARM_NO_VULKAN)) AND NOT EMSCRIPTEN)
+ 	set(VULKAN ON)
+ endif()
+ 
+@@ -344,7 +358,46 @@ include_directories(ext/glslang)
+ # Anyway, glew will be going away anyway.
+ include_directories(ext/glew)
+ 
+-if(OPENXR AND NOT ARMV7_DEVICE)
++if(EMSCRIPTEN)
++	option(WASM_MAX_PERF "Enable aggressive WebAssembly release optimizations" ON)
++	option(WASM_ENABLE_LTO "Enable WebAssembly link-time optimization in release builds" OFF)
++	option(WASM_PRELOAD_ASSETS "Package PPSSPP assets into the Emscripten preload data file" ON)
++	set(WASM_MAIN_LOOP_FPS "60" CACHE STRING "Browser main loop rate for wasm. 0 follows PPSSPP display timing; positive values override; -1 restores requestAnimationFrame timing.")
++	set(WASM_MALLOC "mimalloc" CACHE STRING "Emscripten malloc implementation for release builds")
++	set(WASM_INITIAL_MEMORY "536870912" CACHE STRING "Initial WebAssembly memory in bytes")
++	set(WASM_MAXIMUM_MEMORY "4294967296" CACHE STRING "Maximum WebAssembly memory in bytes")
++	set_property(CACHE WASM_MALLOC PROPERTY STRINGS emmalloc dlmalloc mimalloc)
++
++	set(USING_GLES2 ON)
++	set(OPENGL_LIBRARIES "-sMIN_WEBGL_VERSION=2" "-sMAX_WEBGL_VERSION=2")
++	add_compile_options("-sUSE_SDL=3" -msimd128 -pthread -fexceptions)
++	add_compile_definitions(PPSSPP_WASM_MAIN_LOOP_FPS=${WASM_MAIN_LOOP_FPS})
++	add_link_options(-msimd128 -pthread -fexceptions)
++	add_link_options("-sALLOW_MEMORY_GROWTH=1" "-sINITIAL_MEMORY=${WASM_INITIAL_MEMORY}" "-sMAXIMUM_MEMORY=${WASM_MAXIMUM_MEMORY}")
++	add_link_options("-sMIN_WEBGL_VERSION=2" "-sMAX_WEBGL_VERSION=2" "-sFULL_ES3=1" "-sGL_ENABLE_GET_PROC_ADDRESS=1" "-sGL_SUPPORT_AUTOMATIC_ENABLE_EXTENSIONS=1")
++	add_link_options("-sWASM_BIGINT=1" "-sFETCH=1")
++	add_link_options("-sPTHREAD_POOL_SIZE=24" "-sSTACK_SIZE=2097152" "-sDEFAULT_PTHREAD_STACK_SIZE=1048576")
++	add_link_options("-sEXPORTED_RUNTIME_METHODS=FS,ccall,cwrap")
++	add_link_options("-sINCOMING_MODULE_JS_API=canvas,locateFile,print,printErr,setStatus,monitorRunDependencies,preRun,onRuntimeInitialized,onAbort,arguments")
++	if(WASM_PRELOAD_ASSETS)
++		add_link_options("--preload-file" "${CMAKE_SOURCE_DIR}/assets@/assets")
++	endif()
++	if(WASM_MAX_PERF AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo)$")
++		add_compile_options(-O3 -DNDEBUG)
++		add_link_options(-O3)
++		add_link_options("-sASSERTIONS=0" "-sGL_ASSERTIONS=0" "-sSAFE_HEAP=0" "-sSTACK_OVERFLOW_CHECK=0")
++		add_link_options("-sMALLOC=${WASM_MALLOC}")
++		if(WASM_ENABLE_LTO)
++			add_compile_options(-flto)
++			add_link_options(-flto)
++			set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
++			set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO ON)
++		endif()
++	endif()
++	if(CMAKE_BUILD_TYPE STREQUAL "Debug")
++		add_link_options("-sASSERTIONS=1" "-sGL_ASSERTIONS=1")
++	endif()
++elseif(OPENXR AND NOT ARMV7_DEVICE)
+ 	set(OPENGL_LIBRARIES GLESv3 EGL)
+ elseif(NOT OPENGL_LIBRARIES AND USING_GLES2)
+ 	set(OPENGL_LIBRARIES GLESv2 EGL)
+@@ -374,19 +427,24 @@ set(SDL_TTF_LIB_TARGET "")
+ set(FONTCONFIG_LIB_TARGET "")
+ 
+ if(NOT LIBRETRO AND NOT IOS AND NOT HEADLESS_CROSS AND NOT ANDROID)
+-	find_package(SDL3 QUIET)
+-	if(NOT SDL3_FOUND)
+-		if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (EXISTS "/usr/bin/apt" OR EXISTS "/usr/bin/apt-get" OR EXISTS "/etc/debian_version"))
+-			message(FATAL_ERROR "SDL3 not found. Install dependencies with: sudo apt install libsdl3-dev libsdl3-ttf-dev")
+-		else()
+-			message(FATAL_ERROR "SDL3 not found. Install SDL3 development packages for your distribution and retry.")
++	if(EMSCRIPTEN)
++		set(SDL3_FOUND TRUE)
++		set(SDL_LIB_TARGET "-sUSE_SDL=3")
++	else()
++		find_package(SDL3 QUIET)
++		if(NOT SDL3_FOUND)
++			if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (EXISTS "/usr/bin/apt" OR EXISTS "/usr/bin/apt-get" OR EXISTS "/etc/debian_version"))
++				message(FATAL_ERROR "SDL3 not found. Install dependencies with: sudo apt install libsdl3-dev libsdl3-ttf-dev")
++			else()
++				message(FATAL_ERROR "SDL3 not found. Install SDL3 development packages for your distribution and retry.")
++			endif()
+ 		endif()
++		set(SDL_LIB_TARGET SDL3::SDL3)
+ 	endif()
+-	set(SDL_LIB_TARGET SDL3::SDL3)
+ endif()
+ 
+ # The Switch has no SDL3_ttf, and the UI falls back to the font atlas without it.
+-if(SDL_LIB_TARGET AND NOT USE_LIBNX)
++if(SDL_LIB_TARGET AND NOT USE_LIBNX AND NOT EMSCRIPTEN)
+ 	find_package(SDL3_ttf QUIET)
+ 	if(NOT SDL3_ttf_FOUND)
+ 		if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (EXISTS "/usr/bin/apt" OR EXISTS "/usr/bin/apt-get" OR EXISTS "/etc/debian_version"))
+@@ -645,7 +703,7 @@ include_directories(ext)
+ 
+ include_directories(Common)
+ # libnx has no X11 to find, and GLES there comes from the Switch's own EGL.
+-if((USING_GLES2 OR (USING_EGL AND NOT USING_FBDEV)) AND NOT USE_LIBNX)
++if(NOT EMSCRIPTEN AND (USING_GLES2 OR (USING_EGL AND NOT USING_FBDEV)) AND NOT USE_LIBNX)
+ 	find_package(X11)
+ endif()
+ 
+diff --git a/Common/CommonFuncs.h b/Common/CommonFuncs.h
+index b9153ba..1747862 100644
+--- a/Common/CommonFuncs.h
++++ b/Common/CommonFuncs.h
+@@ -43,6 +43,9 @@
+ #define Crash() {asm ("ebreak");}
+ #elif PPSSPP_ARCH(LOONGARCH64)
+ #define Crash() {asm ("break 0");}
++#elif defined(__EMSCRIPTEN__)
++#include <cstdlib>
++#define Crash() {std::abort();}
+ #else
+ #include <signal.h>
+ #define Crash() {kill(getpid(), SIGINT);}
+diff --git a/Common/GPU/GraphicsContext.h b/Common/GPU/GraphicsContext.h
+index a4b2667..4fb42fb 100644
+--- a/Common/GPU/GraphicsContext.h
++++ b/Common/GPU/GraphicsContext.h
+@@ -48,6 +48,7 @@ class GraphicsContext {
+ 	// Called from the render thread from threaded backends.
+ 	virtual void ThreadStart() {}
+ 	virtual bool ThreadFrame() { return true; }   // Returns false when it's time to exit the loop.
++	virtual bool ThreadFrameAvailable() { return ThreadFrame(); }
+ 	virtual void ThreadEnd() {}
+ 
+ 	// When this is called, the emulation thread has stopped producing frames completely.
+diff --git a/Common/GPU/OpenGL/GLFeatures.cpp b/Common/GPU/OpenGL/GLFeatures.cpp
+index 6455c81..1fb9b5c 100644
+--- a/Common/GPU/OpenGL/GLFeatures.cpp
++++ b/Common/GPU/OpenGL/GLFeatures.cpp
+@@ -15,6 +15,10 @@
+ 
+ #include "Common/GPU/OpenGL/GLFeatures.h"
+ 
++#if defined(__EMSCRIPTEN__)
++#include <emscripten/emscripten.h>
++#endif
++
+ #if PPSSPP_PLATFORM(SWITCH)
+ #include <glsym/rglgen.h>
+ 
+@@ -456,6 +460,14 @@ bool CheckGLExtensions() {
+ 		gl_extensions.EXT_disjoint_timer_query = g_set_gl_extensions.count("GL_EXT_disjoint_timer_query") != 0;
+ 		gl_extensions.APPLE_clip_distance = g_set_gl_extensions.count("GL_APPLE_clip_distance") != 0;
+ 
++#if defined(__EMSCRIPTEN__)
++		// WebGL2 exposes stencil sampling behind WEBGL_stencil_texturing.
++		gl_extensions.ARB_stencil_texturing = EM_ASM_INT({
++			var ctx = (typeof GL !== 'undefined' && GL.currentContext) ? GL.currentContext.GLctx : null;
++			return ctx && ctx.getExtension('WEBGL_stencil_texturing') ? 1 : 0;
++		}) != 0;
++#endif
++
+ #if defined(__ANDROID__)
+ 		// On Android, incredibly, this is not consistently non-zero! It does seem to have the same value though.
+ 		// https://twitter.com/ID_AA_Carmack/status/387383037794603008
+diff --git a/Common/GPU/OpenGL/GLQueueRunner.cpp b/Common/GPU/OpenGL/GLQueueRunner.cpp
+index 5b2b97c..2b99963 100644
+--- a/Common/GPU/OpenGL/GLQueueRunner.cpp
++++ b/Common/GPU/OpenGL/GLQueueRunner.cpp
+@@ -238,6 +238,9 @@ void GLQueueRunner::RunInitSteps(const FastVec<GLRInitStep> &steps, bool dryRun)
+ 				glBindFragDataLocationIndexedEXT(program->program, 0, 0, "fragColor0");
+ 				glBindFragDataLocationIndexedEXT(program->program, 0, 1, "fragColor1");
+ 			}
++#endif
++#ifdef __EMSCRIPTEN__
++			program->uniformValues.Clear();
+ #endif
+ 			glLinkProgram(program->program);
+ 
+@@ -1097,6 +1100,10 @@ void GLQueueRunner::PerformRenderPass(const GLRStep &step, bool first, bool last
+ 			}
+ 			if (loc >= 0) {
+ 				_dbg_assert_(c.uniform4.count >=1 && c.uniform4.count <=4);
++#ifdef __EMSCRIPTEN__
++				if (!curProgram->uniformValues.Update(loc, (int)c.cmd, c.uniform4.v, c.uniform4.count * sizeof(float)))
++					break;
++#endif
+ 				switch (c.uniform4.count) {
+ 				case 1: glUniform1f(loc, c.uniform4.v[0]); break;
+ 				case 2: glUniform2fv(loc, 1, c.uniform4.v); break;
+@@ -1116,6 +1123,10 @@ void GLQueueRunner::PerformRenderPass(const GLRStep &step, bool first, bool last
+ 			}
+ 			if (loc >= 0) {
+ 				_dbg_assert_(c.uniform4.count >=1 && c.uniform4.count <=4);
++#ifdef __EMSCRIPTEN__
++				if (!curProgram->uniformValues.Update(loc, (int)c.cmd, c.uniform4.v, c.uniform4.count * sizeof(GLuint)))
++					break;
++#endif
+ 				switch (c.uniform4.count) {
+ 				case 1: glUniform1uiv(loc, 1, (GLuint *)c.uniform4.v); break;
+ 				case 2: glUniform2uiv(loc, 1, (GLuint *)c.uniform4.v); break;
+@@ -1135,6 +1146,10 @@ void GLQueueRunner::PerformRenderPass(const GLRStep &step, bool first, bool last
+ 			}
+ 			if (loc >= 0) {
+ 				_dbg_assert_(c.uniform4.count >=1 && c.uniform4.count <=4);
++#ifdef __EMSCRIPTEN__
++				if (!curProgram->uniformValues.Update(loc, (int)c.cmd, c.uniform4.v, c.uniform4.count * sizeof(GLint)))
++					break;
++#endif
+ 				switch (c.uniform4.count) {
+ 				case 1: glUniform1iv(loc, 1, (GLint *)c.uniform4.v); break;
+ 				case 2: glUniform2iv(loc, 1, (GLint *)c.uniform4.v); break;
+@@ -1153,6 +1168,10 @@ void GLQueueRunner::PerformRenderPass(const GLRStep &step, bool first, bool last
+ 				loc = curProgram->GetUniformLoc(c.uniformMatrix4.name);
+ 			}
+ 			if (loc >= 0) {
++#ifdef __EMSCRIPTEN__
++				if (!curProgram->uniformValues.Update(loc, (int)c.cmd, c.uniformMatrix4.m, 16 * sizeof(float)))
++					break;
++#endif
+ 				glUniformMatrix4fv(loc, 1, false, c.uniformMatrix4.m);
+ 			}
+ 			CHECK_GL_ERROR_IF_DEBUG();
+diff --git a/Common/GPU/OpenGL/GLRenderManager.cpp b/Common/GPU/OpenGL/GLRenderManager.cpp
+index 3d47921..e1de531 100644
+--- a/Common/GPU/OpenGL/GLRenderManager.cpp
++++ b/Common/GPU/OpenGL/GLRenderManager.cpp
+@@ -1,4 +1,7 @@
+ #include "ppsspp_config.h"
++#ifdef __EMSCRIPTEN__
++#include <emscripten/threading.h>
++#endif
+ #include "GLRenderManager.h"
+ #include "Common/GPU/OpenGL/GLFeatures.h"
+ #include "Common/GPU/thin3d.h"
+@@ -170,6 +173,37 @@ bool GLRenderManager::ThreadFrame() {
+ 	return true;
+ }
+ 
++bool GLRenderManager::ThreadFrameAvailable() {
++	if (hitExit_) {
++		return false;
++	}
++
++	bool frameComplete = false;
++	while (true) {
++		GLRRenderThreadTask *task = nullptr;
++		{
++			std::unique_lock<std::mutex> lock(pushMutex_);
++			if (renderThreadQueue_.empty()) {
++				break;
++			}
++			task = renderThreadQueue_.front();
++			renderThreadQueue_.pop();
++		}
++		if (task->runType == GLRRunType::EXIT) {
++			delete task;
++			hitExit_ = true;
++			break;
++		}
++		if (Run(*task)) {
++			delete task;
++			frameComplete = true;
++			break;
++		}
++		delete task;
++	}
++	return frameComplete;
++}
++
+ std::string GLRenderManager::GetGpuProfileString() const {
+ 	int curFrame = curFrame_;
+ 	const GLQueueProfileContext &profile = frameData_[curFrame].profile;
+@@ -341,8 +375,21 @@ void GLRenderManager::BeginFrame(bool enableProfiling) {
+ 	{
+ 		std::unique_lock<std::mutex> lock(frameData.fenceMutex);
+ 		VLOG("PUSH: BeginFrame (curFrame = %d, readyForFence = %d, time=%0.3f)", curFrame, (int)frameData.readyForFence, time_now_d());
+-		while (!frameData.readyForFence) {
+-			frameData.fenceCondVar.wait(lock);
++#if defined(__EMSCRIPTEN__)
++		if (emscripten_is_main_runtime_thread()) {
++			while (!frameData.readyForFence && !hitExit_) {
++				lock.unlock();
++				if (!ThreadFrameAvailable()) {
++					sleep_ms(0, "wasm gl fence poll");
++				}
++				lock.lock();
++			}
++		} else
++#endif
++		{
++			while (!frameData.readyForFence) {
++				frameData.fenceCondVar.wait(lock);
++			}
+ 		}
+ 		frameData.readyForFence = false;
+ 	}
+@@ -529,12 +576,22 @@ void GLRenderManager::FlushSync() {
+ 	}
+ 
+ 	{
+-		std::unique_lock<std::mutex> lock(syncMutex_);
+-		// Wait for the flush to be hit, since we're syncing.
+-		while (!syncDone_) {
+-			VLOG("PUSH: Waiting for frame[%d].readyForFence = 1 (sync)", curFrame_);
+-			syncCondVar_.wait(lock);
++#ifdef __EMSCRIPTEN__
++		if (emscripten_is_main_runtime_thread()) {
++			while (!syncDone_ && !hitExit_) {
++				ThreadFrameAvailable();
++			}
++			syncDone_ = false;
++		} else
++#endif
++		{
++			std::unique_lock<std::mutex> lock(syncMutex_);
++			// Wait for the flush to be hit, since we're syncing.
++			while (!syncDone_) {
++				VLOG("PUSH: Waiting for frame[%d].readyForFence = 1 (sync)", curFrame_);
++				syncCondVar_.wait(lock);
++			}
++			syncDone_ = false;
+ 		}
+-		syncDone_ = false;
+ 	}
+ }
+diff --git a/Common/GPU/OpenGL/GLRenderManager.h b/Common/GPU/OpenGL/GLRenderManager.h
+index 4992708..6b0db86 100644
+--- a/Common/GPU/OpenGL/GLRenderManager.h
++++ b/Common/GPU/OpenGL/GLRenderManager.h
+@@ -19,6 +19,9 @@
+ #include "Common/GPU/OpenGL/GLFrameData.h"
+ #include "Common/GPU/OpenGL/GLCommon.h"
+ #include "Common/GPU/OpenGL/GLMemory.h"
++#ifdef __EMSCRIPTEN__
++#include "Common/GPU/OpenGL/GLUniformCache.h"
++#endif
+ 
+ class GLRInputLayout;
+ class GLPushBuffer;
+@@ -153,6 +156,9 @@ class GLRProgram {
+ 	};
+ 
+ 	GLuint program = 0;
++#ifdef __EMSCRIPTEN__
++	GLUniformValueCache uniformValues;
++#endif
+ 	std::vector<Semantic> semantics_;
+ 	std::vector<UniformLocQuery> queries_;
+ 	std::vector<Initializer> initialize_;
+@@ -259,6 +265,9 @@ class GLRenderManager {
+ 	void ThreadStart(Draw::DrawContext *draw);
+ 	void ThreadEnd();
+ 	bool ThreadFrame();  // False means it's time to exit.
++	// Non-blocking variant for WASM: drains whatever is already in the queue
++	// without waiting for new work. Returns true when a PRESENT was processed.
++	bool ThreadFrameAvailable();
+ 	// True if ThreadFrame() has queued work and will not block on an empty queue.
+ 	bool HasQueuedThreadWork() {
+ 		std::lock_guard<std::mutex> lock(pushMutex_);
+diff --git a/Common/GPU/OpenGL/GLUniformCache.h b/Common/GPU/OpenGL/GLUniformCache.h
+new file mode 100644
+index 0000000..496f3ef
+--- /dev/null
++++ b/Common/GPU/OpenGL/GLUniformCache.h
+@@ -0,0 +1,33 @@
++#pragma once
++
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <unordered_map>
++
++// Owned by a single linked program and used only by the GL submission thread.
++// Compare raw bits so signed zero and NaN payloads retain their GL semantics.
++class GLUniformValueCache {
++public:
++	bool Update(int location, int kind, const void *value, size_t bytes) {
++		if (location < 0 || bytes == 0 || bytes > 64)
++			return true;
++		auto &entry = values_[location];
++		if (entry.bytes == bytes && entry.kind == kind && !std::memcmp(entry.value.data(), value, bytes))
++			return false;
++		entry.kind = kind;
++		entry.bytes = bytes;
++		std::memcpy(entry.value.data(), value, bytes);
++		return true;
++	}
++
++	void Clear() { values_.clear(); }
++
++private:
++	struct Entry {
++		std::array<uint8_t, 64> value{};
++		size_t bytes = 0;
++		int kind = 0;
++	};
++	std::unordered_map<int, Entry> values_;
++};
+diff --git a/Common/GPU/OpenGL/gl3stub.c b/Common/GPU/OpenGL/gl3stub.c
+index 63139cc..f34f539 100644
+--- a/Common/GPU/OpenGL/gl3stub.c
++++ b/Common/GPU/OpenGL/gl3stub.c
+@@ -20,6 +20,141 @@
+ 
+ #if defined(USING_GLES2)
+ #if !PPSSPP_PLATFORM(IOS) && !PPSSPP_PLATFORM(SWITCH)
++#ifdef __EMSCRIPTEN__
++#include <SDL3/SDL.h>
++#include <stdio.h>
++
++static void *FindEmscriptenGLProc(const char *name, int required) {
++	void *proc = (void *)SDL_GL_GetProcAddress(name);
++	if (!proc && required) {
++		fprintf(stderr, "WASM GL: missing required proc %s\n", name);
++	}
++	return proc;
++}
++
++GLboolean gl3stubInit() {
++    #define FIND_PROC(s) s = FindEmscriptenGLProc(#s, 1)
++    #define FIND_OPTIONAL_PROC(s) s = FindEmscriptenGLProc(#s, 0)
++    FIND_PROC(glReadBuffer);
++    FIND_PROC(glDrawRangeElements);
++    FIND_PROC(glTexImage3D);
++    FIND_PROC(glTexSubImage3D);
++    FIND_PROC(glCopyTexSubImage3D);
++    FIND_PROC(glCompressedTexImage3D);
++    FIND_PROC(glCompressedTexSubImage3D);
++    FIND_PROC(glGenQueries);
++    FIND_PROC(glDeleteQueries);
++    FIND_PROC(glIsQuery);
++    FIND_PROC(glBeginQuery);
++    FIND_PROC(glEndQuery);
++    FIND_PROC(glGetQueryiv);
++    FIND_PROC(glGetQueryObjectuiv);
++    glQueryCounter = FindEmscriptenGLProc("glQueryCounterEXT", 0);
++    glGetQueryObjecti64v = FindEmscriptenGLProc("glGetQueryObjecti64vEXT", 0);
++    glGetQueryObjectui64v = FindEmscriptenGLProc("glGetQueryObjectui64vEXT", 0);
++    FIND_PROC(glUnmapBuffer);
++    FIND_PROC(glGetBufferPointerv);
++    FIND_PROC(glDrawBuffers);
++    FIND_PROC(glUniformMatrix2x3fv);
++    FIND_PROC(glUniformMatrix3x2fv);
++    FIND_PROC(glUniformMatrix2x4fv);
++    FIND_PROC(glUniformMatrix4x2fv);
++    FIND_PROC(glUniformMatrix3x4fv);
++    FIND_PROC(glUniformMatrix4x3fv);
++    FIND_PROC(glBlitFramebuffer);
++    FIND_PROC(glRenderbufferStorageMultisample);
++    FIND_PROC(glFramebufferTextureLayer);
++    FIND_PROC(glMapBufferRange);
++    FIND_PROC(glFlushMappedBufferRange);
++    FIND_PROC(glBindVertexArray);
++    FIND_PROC(glDeleteVertexArrays);
++    FIND_PROC(glGenVertexArrays);
++    FIND_PROC(glIsVertexArray);
++    FIND_PROC(glGetIntegeri_v);
++    FIND_PROC(glBeginTransformFeedback);
++    FIND_PROC(glEndTransformFeedback);
++    FIND_PROC(glBindBufferRange);
++    FIND_PROC(glBindBufferBase);
++    FIND_PROC(glTransformFeedbackVaryings);
++    FIND_PROC(glGetTransformFeedbackVarying);
++    FIND_PROC(glVertexAttribIPointer);
++    FIND_PROC(glGetVertexAttribIiv);
++    FIND_PROC(glGetVertexAttribIuiv);
++    FIND_PROC(glVertexAttribI4i);
++    FIND_PROC(glVertexAttribI4ui);
++    FIND_PROC(glVertexAttribI4iv);
++    FIND_PROC(glVertexAttribI4uiv);
++    FIND_PROC(glGetUniformuiv);
++    FIND_PROC(glGetFragDataLocation);
++    FIND_PROC(glUniform1ui);
++    FIND_PROC(glUniform2ui);
++    FIND_PROC(glUniform3ui);
++    FIND_PROC(glUniform4ui);
++    FIND_PROC(glUniform1uiv);
++    FIND_PROC(glUniform2uiv);
++    FIND_PROC(glUniform3uiv);
++    FIND_PROC(glUniform4uiv);
++    FIND_PROC(glClearBufferiv);
++    FIND_PROC(glClearBufferuiv);
++    FIND_PROC(glClearBufferfv);
++    FIND_PROC(glClearBufferfi);
++    FIND_PROC(glGetStringi);
++    FIND_PROC(glCopyBufferSubData);
++    FIND_PROC(glGetUniformIndices);
++    FIND_PROC(glGetActiveUniformsiv);
++    FIND_PROC(glGetUniformBlockIndex);
++    FIND_PROC(glGetActiveUniformBlockiv);
++    FIND_PROC(glGetActiveUniformBlockName);
++    FIND_PROC(glUniformBlockBinding);
++    FIND_PROC(glDrawArraysInstanced);
++    FIND_PROC(glDrawElementsInstanced);
++    FIND_PROC(glFenceSync);
++    FIND_PROC(glIsSync);
++    FIND_PROC(glDeleteSync);
++    FIND_PROC(glClientWaitSync);
++    FIND_PROC(glWaitSync);
++    FIND_PROC(glGetInteger64v);
++    FIND_PROC(glGetSynciv);
++    FIND_PROC(glGetInteger64i_v);
++    FIND_PROC(glGetBufferParameteri64v);
++    FIND_PROC(glGenSamplers);
++    FIND_PROC(glDeleteSamplers);
++    FIND_PROC(glIsSampler);
++    FIND_PROC(glBindSampler);
++    FIND_PROC(glSamplerParameteri);
++    FIND_PROC(glSamplerParameteriv);
++    FIND_PROC(glSamplerParameterf);
++    FIND_PROC(glSamplerParameterfv);
++    FIND_PROC(glGetSamplerParameteriv);
++    FIND_PROC(glGetSamplerParameterfv);
++    FIND_PROC(glVertexAttribDivisor);
++    FIND_PROC(glBindTransformFeedback);
++    FIND_PROC(glDeleteTransformFeedbacks);
++    FIND_PROC(glGenTransformFeedbacks);
++    FIND_PROC(glIsTransformFeedback);
++    FIND_PROC(glPauseTransformFeedback);
++    FIND_PROC(glResumeTransformFeedback);
++    FIND_PROC(glGetProgramBinary);
++    FIND_PROC(glProgramBinary);
++    FIND_PROC(glProgramParameteri);
++    FIND_PROC(glInvalidateFramebuffer);
++    FIND_PROC(glInvalidateSubFramebuffer);
++    FIND_PROC(glTexStorage2D);
++    FIND_PROC(glTexStorage3D);
++    FIND_PROC(glGetInternalformativ);
++    FIND_OPTIONAL_PROC(glBindFragDataLocationIndexedEXT);
++    FIND_OPTIONAL_PROC(glBindFragDataLocationEXT);
++    FIND_OPTIONAL_PROC(glGetProgramResourceLocationIndexEXT);
++    FIND_OPTIONAL_PROC(glGetFragDataIndexEXT);
++#ifdef GL_EXT_buffer_storage
++    FIND_OPTIONAL_PROC(glBufferStorageEXT);
++#endif
++    FIND_OPTIONAL_PROC(glCopyImageSubDataOES);
++    #undef FIND_OPTIONAL_PROC
++    #undef FIND_PROC
++    return GL_TRUE;
++}
++#else
+ #include "EGL/egl.h"
+ 
+ GLboolean gl3stubInit() {
+@@ -259,6 +394,7 @@ GLboolean gl3stubInit() {
+ 
+     return GL_TRUE;
+ }
++#endif // !__EMSCRIPTEN__
+ 
+ /* Function pointer definitions */
+ GL_APICALL void           (* GL_APIENTRY glReadBuffer) (GLenum mode);
+diff --git a/Common/Input/InputState.cpp b/Common/Input/InputState.cpp
+index 144eaa0..c5a9bef 100644
+--- a/Common/Input/InputState.cpp
++++ b/Common/Input/InputState.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include <vector>
+ #include <cstdio>
+ 
+diff --git a/Common/MemArenaPosix.cpp b/Common/MemArenaPosix.cpp
+index 8db293a..c701ff8 100644
+--- a/Common/MemArenaPosix.cpp
++++ b/Common/MemArenaPosix.cpp
+@@ -24,6 +24,7 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <cerrno>
++#include <cstdlib>
+ #include <cstring>
+ #include <string>
+ 
+@@ -108,7 +109,13 @@ bool MemArena::GrabMemSpace(size_t size) {
+ }
+ 
+ void MemArena::ReleaseSpace() {
+-#ifndef NO_MMAP
++#ifdef NO_MMAP
++	if (reserved_mem) {
++		std::free(reserved_mem);
++		reserved_mem = nullptr;
++		reserved_size = 0;
++	}
++#else
+ 	close(fd);
+ 	if (reserved_mem) {
+ 		munmap(reserved_mem, reserved_size);
+@@ -174,8 +181,17 @@ u8* MemArena::Find4GBBase() {
+ 		return hardcoded_ptr;
+ 	}
+ #elif defined(NO_MMAP)
+-    void* base = std::malloc(0x0A000000);
+-    return static_cast<u8*>(base);
++	// Cover the full 256 MB MEMVIEW32_MASK space (plus a small safety tail) for 32/64 MB PSP models.
++	constexpr size_t size = 0x10000000 + 64;
++	if (reserved_mem) {
++		std::free(reserved_mem);
++		reserved_mem = nullptr;
++		reserved_size = 0;
++	}
++	void *base = std::calloc(1, size);
++	reserved_mem = base;
++	reserved_size = base ? size : 0;
++	return static_cast<u8 *>(base);
+ #else
+ 	// Keep the range reserved and map the views over it, so nothing else can be allocated in the gaps
+ 	// between them, or where a view is about to go (see MemArenaAndroid.cpp).
+diff --git a/Common/TimeUtil.cpp b/Common/TimeUtil.cpp
+index f47de58..dee4dcc 100644
+--- a/Common/TimeUtil.cpp
++++ b/Common/TimeUtil.cpp
+@@ -15,6 +15,9 @@
+ 
+ #ifdef __EMSCRIPTEN__
+ #include <emscripten/emscripten.h>
++#ifdef __EMSCRIPTEN_PTHREADS__
++#include <emscripten/threading.h>
++#endif
+ #endif // __EMSCRIPTEN__
+ 
+ #ifdef _WIN32
+@@ -182,6 +185,8 @@ uint64_t time_now_raw() {
+ 	struct timespec tp;
+ 	clock_gettime(CLOCK_MONOTONIC, &tp);
+ 	return tp.tv_sec * 1000000000ULL + tp.tv_nsec;
++#elif defined(__EMSCRIPTEN__)
++	return (uint64_t)(emscripten_get_now() * 1000000.0);
+ #else
+ 	// steady_clock is monotonic, which is all we need. Its epoch is unspecified.
+ 	return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+@@ -300,8 +305,12 @@ void sleep_ms(int ms, const char *reason) {
+ 	Sleep(ms);
+ #elif PPSSPP_PLATFORM(SWITCH)
+ 	svcSleepThread(ms * 1000000);
++#elif defined(__EMSCRIPTEN_PTHREADS__)
++	if (!emscripten_is_main_runtime_thread()) {
++		emscripten_thread_sleep(ms);
++	}
+ #elif defined(__EMSCRIPTEN__)
+-	emscripten_sleep(ms);
++	// Main browser thread cannot block without ASYNCIFY.
+ #else
+ 	usleep(ms * 1000);
+ #endif
+@@ -320,8 +329,12 @@ void sleep_us(int us, const char *reason) {
+ 	Sleep(us / 1000);
+ #elif defined(HAVE_LIBNX)
+ 	svcSleepThread(us * 1000);
++#elif defined(__EMSCRIPTEN_PTHREADS__)
++	if (!emscripten_is_main_runtime_thread()) {
++		emscripten_thread_sleep(us / 1000);
++	}
+ #elif defined(__EMSCRIPTEN__)
+-	emscripten_sleep(us / 1000);
++	// Main browser thread cannot block without ASYNCIFY.
+ #else
+ 	usleep(us);
+ #endif
+@@ -380,8 +393,12 @@ void sleep_precise(double seconds, const char *reason) {
+ 	// On other platforms, we just do a conversion with more input precision than in sleep_ms which is restricted to whole milliseconds.
+ #elif defined(HAVE_LIBNX)
+ 	svcSleepThread((int64_t)(seconds * 1000000000.0));
++#elif defined(__EMSCRIPTEN_PTHREADS__)
++	if (!emscripten_is_main_runtime_thread()) {
++		emscripten_thread_sleep(seconds * 1000.0);
++	}
+ #elif defined(__EMSCRIPTEN__)
+-	emscripten_sleep(seconds * 1000.0);
++	// Main browser thread cannot block without ASYNCIFY.
+ #else
+ 	usleep(seconds * 1000000.0);
+ #endif
+@@ -409,8 +426,12 @@ void sleep_approx(double seconds, const char *reason) {
+ 	Sleep(std::max(1, (int)(seconds * 1000.0 + 0.5)));
+ #elif defined(HAVE_LIBNX)
+ 	svcSleepThread((int64_t)(seconds * 1000000000.0));
++#elif defined(__EMSCRIPTEN_PTHREADS__)
++	if (!emscripten_is_main_runtime_thread()) {
++		emscripten_thread_sleep(seconds * 1000.0);
++	}
+ #elif defined(__EMSCRIPTEN__)
+-	emscripten_sleep(seconds * 1000.0);
++	// Main browser thread cannot block without ASYNCIFY.
+ #else
+ 	usleep(seconds * 1000000.0);
+ #endif
+diff --git a/Core/CMakeLists.txt b/Core/CMakeLists.txt
+index 9e663f0..d72e343 100644
+--- a/Core/CMakeLists.txt
++++ b/Core/CMakeLists.txt
+@@ -812,10 +812,16 @@ endif()
+ # BYPRODUCTS tells Ninja that this writes git-version.cpp, so it checks the file again after the
+ # command has run. Otherwise it only sees the timestamp from before the build, and the object is
+ # recompiled a build late, if at all. The file is only rewritten when the version changes.
++set(GIT_VERSION_FALLBACK "unknown")
++if(EMSCRIPTEN)
++	set(GIT_VERSION_FALLBACK "v1.20.4-5653-gcac5340fd5-wasm")
++endif()
++
+ add_custom_command(OUTPUT something_that_never_exists
+ 	BYPRODUCTS ${CMAKE_BINARY_DIR}/git-version.cpp
+ 	COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
+ 		-DOUTPUT_DIR=${CMAKE_BINARY_DIR}
++		-DGIT_VERSION_FALLBACK=${GIT_VERSION_FALLBACK}
+ 		-P ${CMAKE_SOURCE_DIR}/git-version.cmake
+ 	${WIN_VERSION_CMD})
+ 
+diff --git a/Core/Core.cpp b/Core/Core.cpp
+index fabfe45..10792cf 100644
+--- a/Core/Core.cpp
++++ b/Core/Core.cpp
+@@ -16,6 +16,9 @@
+ // https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
+ 
+ #include "ppsspp_config.h"
++#ifdef __EMSCRIPTEN__
++#include <emscripten/threading.h>
++#endif
+ 
+ #include <atomic>
+ #include <cstdint>
+@@ -137,6 +140,11 @@ void Core_WakeIdleCPUThread() {
+ // the CPU thread also calls Core_WakeIdleCPUThread(), so the timeout is only a backstop for state
+ // changed without one, never the normal path to noticing work.
+ static void Core_IdleWaitWhileStepping() {
++#ifdef __EMSCRIPTEN__
++	if (emscripten_is_main_runtime_thread()) {
++		return;
++	}
++#endif
+ 	constexpr auto kMaxIdleWait = std::chrono::milliseconds(2);
+ 	{
+ 		// Don't sleep if something is already waiting on us.
+@@ -384,6 +392,12 @@ void Core_StateProcessed() {
+ }
+ 
+ void Core_WaitInactive() {
++#ifdef __EMSCRIPTEN__
++	if (emscripten_is_main_runtime_thread()) {
++		Core_StateProcessed();
++		return;
++	}
++#endif
+ 	while (Core_IsActive() && !GPUStepping::IsStepping()) {
+ 		std::unique_lock<std::mutex> guard(m_hInactiveMutex);
+ 		m_InactiveCond.wait_for(guard, std::chrono::seconds(1));
+diff --git a/Core/HLE/proAdhoc.cpp b/Core/HLE/proAdhoc.cpp
+index dfddd64..558d0ae 100644
+--- a/Core/HLE/proAdhoc.cpp
++++ b/Core/HLE/proAdhoc.cpp
+@@ -1437,6 +1437,17 @@ static void StopAdhocctlKeepalive() {
+ static void ResolveAdhocServer() {
+ 	auto n = GetI18NCategory(I18NCat::NETWORKING);
+ 
++#ifdef __EMSCRIPTEN__
++	{
++		const std::lock_guard<std::mutex> adhoc_server_ip_guard(g_adhocServerIPMutex);
++		g_adhocServerIP.in.sin_family = AF_INET;
++		inet_pton(AF_INET, "192.0.2.1", &g_adhocServerIP.in.sin_addr);
++		g_adhocServerIP.in.sin_port = htons(SERVER_PORT);
++	}
++	clearLocalIpCache();
++	return;
++#endif
++
+ 	// Resolve and cache AdhocServer DNS
+ 	addrinfo* resolved = nullptr;
+ 	std::string err;
+@@ -2016,6 +2027,10 @@ int getRelativeLocalIpFromRoutingTable(const in_addr &target_ip, in_addr &local_
+ }
+ 
+ int getLocalIp(sockaddr_in* SocketAddress) {
++#ifdef __EMSCRIPTEN__
++	inet_pton(AF_INET, "10.255.255.254", &SocketAddress->sin_addr);
++	return 0;
++#endif
+ 	if (isLocalServer) {
+ 		SocketAddress->sin_addr = g_localhostIP.in.sin_addr;
+ 		return 0;
+diff --git a/Core/HW/Camera.cpp b/Core/HW/Camera.cpp
+index 48d7c77..5835203 100644
+--- a/Core/HW/Camera.cpp
++++ b/Core/HW/Camera.cpp
+@@ -15,6 +15,7 @@
+ // Official git repository and contact information can be found at
+ // https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
+ #include "ppsspp_config.h"
++#include <cstdlib>
+ #include "Camera.h"
+ #include "Core/Config.h"
+ 
+diff --git a/Core/Instance.cpp b/Core/Instance.cpp
+index 67d2586..36973ea 100644
+--- a/Core/Instance.cpp
++++ b/Core/Instance.cpp
+@@ -18,7 +18,7 @@
+ #include "ppsspp_config.h"
+ #include "Core/Instance.h"
+ 
+-#if !PPSSPP_PLATFORM(WINDOWS) && !PPSSPP_PLATFORM(ANDROID) && !defined(__LIBRETRO__) && !PPSSPP_PLATFORM(SWITCH)
++#if !PPSSPP_PLATFORM(WINDOWS) && !PPSSPP_PLATFORM(ANDROID) && !defined(__LIBRETRO__) && !PPSSPP_PLATFORM(SWITCH) && !defined(__EMSCRIPTEN__) && !PPSSPP_PLATFORM(EMSCRIPTEN)
+ #include <unistd.h>
+ #include <sys/types.h>
+ #include <sys/mman.h>
+@@ -56,7 +56,7 @@ static int hIDMapFile = -1;
+ static long BUF_SIZE = 4096;
+ #endif
+ 
+-#if !PPSSPP_PLATFORM(WINDOWS) && !PPSSPP_PLATFORM(ANDROID) && !defined(__LIBRETRO__) && !PPSSPP_PLATFORM(SWITCH)
++#if !PPSSPP_PLATFORM(WINDOWS) && !PPSSPP_PLATFORM(ANDROID) && !defined(__LIBRETRO__) && !PPSSPP_PLATFORM(SWITCH) && !defined(__EMSCRIPTEN__)
+ #if PPSSPP_PLATFORM(MAC) || PPSSPP_PLATFORM(IOS)
+ // flock() on shm fails with ENOTSUP on Darwin.
+ static sem_t *counterLock = SEM_FAILED;
+@@ -100,7 +100,7 @@ struct InstanceInfo {
+ 	int32_t pids[MAX_INSTANCE_IDS];
+ };
+ 
+-#if !PPSSPP_PLATFORM(WINDOWS) && !PPSSPP_PLATFORM(ANDROID) && !defined(__LIBRETRO__) && !PPSSPP_PLATFORM(SWITCH)
++#if !PPSSPP_PLATFORM(WINDOWS) && !PPSSPP_PLATFORM(ANDROID) && !defined(__LIBRETRO__) && !PPSSPP_PLATFORM(SWITCH) && !defined(__EMSCRIPTEN__) && !PPSSPP_PLATFORM(EMSCRIPTEN)
+ #define HAS_INSTANCE_PIDS 1
+ #else
+ #define HAS_INSTANCE_PIDS 0
+@@ -157,7 +157,7 @@ static bool UpdateInstanceCounter(void (*callback)(volatile InstanceInfo *)) {
+ 	UnmapViewOfFile(buf);
+ 
+ 	return result;
+-#elif PPSSPP_PLATFORM(ANDROID) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH)
++#elif PPSSPP_PLATFORM(ANDROID) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH) || PPSSPP_PLATFORM(EMSCRIPTEN)
+ 	// TODO: replace shm_open & shm_unlink with ashmem or android-shmem
+ 	return false;
+ #else
+@@ -224,7 +224,7 @@ void InitInstanceCounter() {
+ 		PPSSPP_ID = 1;
+ 		return;
+ 	}
+-#elif PPSSPP_PLATFORM(ANDROID) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH)
++#elif PPSSPP_PLATFORM(ANDROID) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH) || PPSSPP_PLATFORM(EMSCRIPTEN)
+ 	// TODO : replace shm_open & shm_unlink with ashmem or android-shmem
+ #else
+ 	// Create shared memory object
+@@ -303,7 +303,7 @@ void ShutdownInstanceCounter() {
+ 		CloseHandle(mapLock);
+ 		mapLock = nullptr;
+ 	}
+-#elif PPSSPP_PLATFORM(ANDROID) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH)
++#elif PPSSPP_PLATFORM(ANDROID) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH) || PPSSPP_PLATFORM(EMSCRIPTEN)
+ 	// Do nothing
+ #else
+ 	if (hIDMapFile >= 0) {
+@@ -355,7 +355,7 @@ bool InitInstanceSync(const std::string &path, int index, int count) {
+ 	if (syncMapping) {
+ 		mem = MapViewOfFile(syncMapping, FILE_MAP_ALL_ACCESS, 0, 0, INSTANCE_SYNC_FILE_SIZE);
+ 	}
+-#elif PPSSPP_PLATFORM(ANDROID) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH)
++#elif PPSSPP_PLATFORM(ANDROID) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH) || PPSSPP_PLATFORM(EMSCRIPTEN)
+ 	// Not needed there: the instances run on a desktop.
+ #else
+ 	int fd = open(path.c_str(), O_RDWR);
+@@ -392,7 +392,7 @@ void ShutdownInstanceSync() {
+ 		syncSlots[syncIndex - 1].store(SYNC_LEFT);
+ #if PPSSPP_PLATFORM(WINDOWS)
+ 		UnmapViewOfFile(syncSlots);
+-#elif !PPSSPP_PLATFORM(ANDROID) && !defined(__LIBRETRO__) && !PPSSPP_PLATFORM(SWITCH)
++#elif !PPSSPP_PLATFORM(ANDROID) && !defined(__LIBRETRO__) && !PPSSPP_PLATFORM(SWITCH) && !defined(__EMSCRIPTEN__)
+ 		munmap(syncSlots, INSTANCE_SYNC_FILE_SIZE);
+ #endif
+ 		syncSlots = nullptr;
+diff --git a/Core/System.cpp b/Core/System.cpp
+index 0c43bac..8bafd90 100644
+--- a/Core/System.cpp
++++ b/Core/System.cpp
+@@ -17,6 +17,9 @@
+ 
+ #include <atomic>
+ #include "ppsspp_config.h"
++#ifdef __EMSCRIPTEN__
++#include <emscripten/emscripten.h>
++#endif
+ 
+ #ifdef _WIN32
+ #pragma warning(disable:4091)
+@@ -1111,12 +1114,32 @@ void PSP_Shutdown(bool success) {
+ }
+ 
+ void PSP_RunLoopWhileState() {
++#ifdef __EMSCRIPTEN__
++	// Step emulation in small slices with a strict wall-clock budget per browser frame
++	// so tight infinite loops or heavy stalls never freeze the browser UI / Reset controls.
++	const double startMs = emscripten_get_now();
++	const int sliceTicks = usToCycles(1000000 / 120);
++	const int maxTicks = usToCycles(1000000 / 10);
++	int ranTicks = 0;
++	do {
++		PSP_RunLoopFor(sliceTicks);
++		ranTicks += sliceTicks;
++		if (coreState == CORE_NEXTFRAME || coreState == CORE_POWERDOWN || coreState == CORE_RUNTIME_ERROR ||
++			coreState == CORE_STEPPING_CPU || coreState == CORE_STEPPING_GE) {
++			break;
++		}
++		if (emscripten_get_now() - startMs >= 22.0) {
++			break;
++		}
++	} while (ranTicks < maxTicks && (coreState == CORE_RUNNING_CPU || coreState == CORE_RUNNING_GE || coreState == CORE_REENTER_DISPATCH));
++#else
+ 	// We just run the CPU until we get to vblank. This will quickly sync up pretty nicely.
+ 	// The actual number of cycles doesn't matter so much here as we will break due to CORE_NEXTFRAME, most of the time hopefully...
+ 	int blockTicks = usToCycles(1000000 / 10);
+ 	// Run until CORE_NEXTFRAME
+ 	PSP_RunLoopFor(blockTicks);
+ 	// TODO: Check for frame timeout?
++#endif
+ }
+ 
+ void PSP_RunLoopFor(int cycles) {
+diff --git a/Core/Util/PathUtil.cpp b/Core/Util/PathUtil.cpp
+index caa91ba..974aa8e 100644
+--- a/Core/Util/PathUtil.cpp
++++ b/Core/Util/PathUtil.cpp
+@@ -1,4 +1,5 @@
+ #include <algorithm>
++#include <cstdlib>
+ #include <string_view>
+ 
+ #include "Common/File/Path.h"
+diff --git a/Core/Util/PortManager.cpp b/Core/Util/PortManager.cpp
+index 7a02b02..12ce2fe 100644
+--- a/Core/Util/PortManager.cpp
++++ b/Core/Util/PortManager.cpp
+@@ -625,6 +625,10 @@ static void StartUPnPService() {
+ }
+ 
+ void __UPnPInit(unsigned int timeout) {
++#if defined(__EMSCRIPTEN__)
++	(void)timeout;
++	return;
++#endif
+ 	{
+ 		std::lock_guard<std::mutex> lock(g_upnpLock);
+ 		g_upnpExit = false;
+@@ -638,6 +642,9 @@ void __UPnPInit(unsigned int timeout) {
+ }
+ 
+ void __UPnPShutdown() {
++#if defined(__EMSCRIPTEN__)
++	return;
++#endif
+ 	{
+ 		std::lock_guard<std::mutex> lock(g_upnpLock);
+ 		g_upnpInitialized = false;
+@@ -697,14 +704,28 @@ static std::string MappingDescription() {
+ }
+ 
+ void UPnP_Add(const char *protocol, unsigned short port, unsigned short intport) {
++#if defined(__EMSCRIPTEN__)
++	(void)protocol;
++	(void)port;
++	(void)intport;
++	return;
++#endif
+ 	QueueRequest({ UPNP_CMD_ADD, protocol, port, intport ? intport : port, MappingDescription() });
+ }
+ 
+ void UPnP_Remove(const char *protocol, unsigned short port) {
++#if defined(__EMSCRIPTEN__)
++	(void)protocol;
++	(void)port;
++	return;
++#endif
+ 	QueueRequest({ UPNP_CMD_REMOVE, protocol, port, port });
+ }
+ 
+ void UPnP_Notify() {
++#if defined(__EMSCRIPTEN__)
++	return;
++#endif
+ 	{
+ 		std::lock_guard<std::mutex> lock(g_upnpLock);
+ 		g_upnpWakeSeq++;
+diff --git a/GPU/Common/VertexDecoderCommon.h b/GPU/Common/VertexDecoderCommon.h
+index a14f9c6..3f1f01e 100644
+--- a/GPU/Common/VertexDecoderCommon.h
++++ b/GPU/Common/VertexDecoderCommon.h
+@@ -472,5 +472,6 @@ class VertexDecoderJitCache {
+ 	}
+ 	void Clear() {}
+ 	bool IsInSpace(const u8 *ptr) const { return false; }
++	size_t GetSpaceLeft() const { return 0; }
+ };
+ #endif
+diff --git a/GPU/GLES/StencilBufferGLES.cpp b/GPU/GLES/StencilBufferGLES.cpp
+index bf43e7a..d99a5ff 100644
+--- a/GPU/GLES/StencilBufferGLES.cpp
++++ b/GPU/GLES/StencilBufferGLES.cpp
+@@ -111,8 +111,10 @@ bool FramebufferManagerGLES::ReadbackStencilbuffer(Draw::Framebuffer *fbo, int x
+ 
+ 	// Unsupported below GLES 3.1 or without ARB_stencil_texturing.
+ 	// OES_texture_stencil8 is related, but used to specify texture data.
+-	if ((gl_extensions.IsGLES && !gl_extensions.VersionGEThan(3, 1)) && !gl_extensions.ARB_stencil_texturing)
++	if ((gl_extensions.IsGLES && !gl_extensions.VersionGEThan(3, 1)) && !gl_extensions.ARB_stencil_texturing) {
++		WARN_LOG_REPORT_ONCE(stencil_readback_unsupported, Log::G3D, "Stencil readback is unavailable on this GLES/WebGL context.");
+ 		return false;
++	}
+ 
+ 	// Pixel size always 4 here because we always request RGBA back.
+ 	const u32 bufSize = w * h * 4;
+diff --git a/SDL/SDLGLGraphicsContext.cpp b/SDL/SDLGLGraphicsContext.cpp
+index f841ac2..216fad2 100644
+--- a/SDL/SDLGLGraphicsContext.cpp
++++ b/SDL/SDLGLGraphicsContext.cpp
+@@ -347,7 +347,10 @@ SDL_Window *CreateSDLGLWindowAndContext(int x, int y, int w, int h, int mode, in
+ 		int minor;
+ 	};
+ 	static const GLVersionPair attemptVersions[] = {
+-#ifdef USING_GLES2
++#if defined(__EMSCRIPTEN__)
++		// WebGL2 exposes OpenGL ES 3.0. Probing 3.2/3.1 first can leave canvas context broken.
++		{3, 0},
++#elif defined(USING_GLES2)
+ 		{3, 2}, {3, 1}, {3, 0}, {2, 0},
+ #else
+ 		{4, 6}, {4, 5}, {4, 4}, {4, 3}, {4, 2}, {4, 1}, {4, 0},
+@@ -401,6 +404,15 @@ SDL_Window *CreateSDLGLWindowAndContext(int x, int y, int w, int h, int mode, in
+ 	}
+ 
+ 	if (!glContext) {
++#if defined(__EMSCRIPTEN__)
++		if (errorMessage) {
++			*errorMessage += StringFromFormat("SDL_GL_CreateContext failed for WebGL2/GLES 3.0: %s\n", SDL_GetError());
++		}
++		if (window) {
++			SDL_DestroyWindow(window);
++		}
++		return nullptr;
++#else
+ 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, 0);
+ 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 0);
+ 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+@@ -425,6 +437,7 @@ SDL_Window *CreateSDLGLWindowAndContext(int x, int y, int w, int h, int mode, in
+ 			SDL_DestroyWindow(window);
+ 			return nullptr;
+ 		}
++#endif
+ 	}
+ 
+ 	// For some reason we have to set the position here, can't wait until after the window is shown (??).
+@@ -510,8 +523,12 @@ bool SDLGLGraphicsContext::InitSurface(WindowSystem winsys, void *data1, void *d
+ #endif
+ 	});
+ 	renderManager_->SetSwapIntervalFunction([&](int interval) {
++#if !defined(__EMSCRIPTEN__)
+ 		INFO_LOG(Log::G3D, "SDL SwapInterval: %d", interval);
+ 		SDL_GL_SetSwapInterval(interval);
++#else
++		(void)interval;
++#endif
+ 	});
+ 
+ 	window_ = window;
+diff --git a/SDL/SDLGLGraphicsContext.h b/SDL/SDLGLGraphicsContext.h
+index 061ffdc..1dab788 100644
+--- a/SDL/SDLGLGraphicsContext.h
++++ b/SDL/SDLGLGraphicsContext.h
+@@ -35,6 +35,10 @@ class SDLGLGraphicsContext : public GraphicsContext {
+ 		return renderManager_->ThreadFrame();
+ 	}
+ 
++	bool ThreadFrameAvailable() override {
++		return renderManager_->ThreadFrameAvailable();
++	}
++
+ 	void ThreadEnd() override {
+ 		renderManager_->ThreadEnd();
+ 	}
+diff --git a/SDL/SDLMain.cpp b/SDL/SDLMain.cpp
+index 7cb429a..d9a74be 100644
+--- a/SDL/SDLMain.cpp
++++ b/SDL/SDLMain.cpp
+@@ -20,11 +20,21 @@ SDLJoystick *joystick = NULL;
+ #include <algorithm>
+ #include <cmath>
+ #include <csignal>
++#include <exception>
+ #include <thread>
+ #include <locale>
+ 
+-#if !PPSSPP_PLATFORM(SWITCH)
+-// It runs an external program (zenity, kdialog...), and the Switch has none.
++#ifdef __EMSCRIPTEN__
++#include <emscripten/emscripten.h>
++void PPSSPP_ReportEmscriptenCrash(const char *reason);
++void PPSSPP_MarkEmscriptenExited();
++#ifndef PPSSPP_WASM_MAIN_LOOP_FPS
++#define PPSSPP_WASM_MAIN_LOOP_FPS 60
++#endif
++#endif
++
++#if !PPSSPP_PLATFORM(SWITCH) && !defined(__EMSCRIPTEN__)
++// It runs an external program (zenity, kdialog...), and the Switch/WASM has none.
+ #include "ext/portable-file-dialogs/portable-file-dialogs.h"
+ #endif
+ 
+@@ -892,7 +902,7 @@ bool System_MakeRequest(SystemRequestType type, int requestId, const std::string
+ 		DarwinFileSystemServices::presentDirectoryPanel(callback, /* allowFiles = */ false, /* allowDirectories = */ true);
+ 		return true;
+ 	}
+-#elif !PPSSPP_PLATFORM(SWITCH)
++#elif !PPSSPP_PLATFORM(SWITCH) && !defined(__EMSCRIPTEN__)
+ 	case SystemRequestType::BROWSE_FOR_IMAGE:
+ 	{
+ 		// TODO: Add non-blocking support.
+@@ -1075,6 +1085,12 @@ void System_LaunchUrl(LaunchUrlType urlType, std::string_view url) {
+ 		WebWifiConfig conf;
+ 		webWifiCreate(&conf, NULL, std::string(url).c_str(), uuid, 0);
+ 		webWifiShow(&conf, NULL);
++#elif defined(__EMSCRIPTEN__)
++		std::string urlString(url);
++		EM_ASM({
++			const u = UTF8ToString($0);
++			window.open(u, "_blank", "noopener,noreferrer");
++		}, urlString.c_str());
+ #elif defined(MOBILE_DEVICE)
+ 		INFO_LOG(Log::System, "Would have gone to %.*s but LaunchBrowser is not implemented on this platform", STR_VIEW(url));
+ #elif defined(_WIN32)
+@@ -1304,7 +1320,11 @@ int64_t System_GetPropertyInt(SystemProperty prop) {
+ float System_GetPropertyFloat(SystemProperty prop) {
+ 	switch (prop) {
+ 	case SYSPROP_DISPLAY_REFRESH_RATE:
++#ifdef __EMSCRIPTEN__
++		return (float)std::clamp(g_Config.iDisplayRefreshRate, 30, 1000);
++#else
+ 		return g_RefreshRate;
++#endif
+ 	case SYSPROP_DISPLAY_DPI:
+ 		return (g_ForcedDPI == 0.0f ? g_DesktopDPI : g_ForcedDPI) * 96.0;
+ 	case SYSPROP_DISPLAY_SAFE_INSET_LEFT:
+@@ -1355,7 +1375,11 @@ bool System_GetPropertyBool(SystemProperty prop) {
+ 		return false;
+ #endif
+ 	case SYSPROP_CAN_JIT:
++#ifdef __EMSCRIPTEN__
++		return false;
++#else
+ 		return true;
++#endif
+ 	case SYSPROP_SUPPORTS_OPEN_FILE_IN_EDITOR:
+ 		return true;  // FileUtil.cpp: OpenFileInEditor
+ #ifndef HTTPS_NOT_AVAILABLE
+@@ -1367,7 +1391,7 @@ case SYSPROP_HAS_FOLDER_BROWSER:
+ case SYSPROP_HAS_FILE_BROWSER:
+ #if PPSSPP_PLATFORM(MAC)
+ 		return true;
+-#elif PPSSPP_PLATFORM(SWITCH)
++#elif PPSSPP_PLATFORM(SWITCH) || defined(__EMSCRIPTEN__)
+ 		return false;
+ #else
+ 		return pfd::settings::available();
+@@ -1379,7 +1403,11 @@ case SYSPROP_HAS_FILE_BROWSER:
+ 		return false;
+ #endif
+ 	case SYSPROP_CAN_READ_BATTERY_PERCENTAGE:
++#ifdef __EMSCRIPTEN__
++		return false;
++#else
+ 		return true;
++#endif
+ 	case SYSPROP_CAN_GET_FREE_SPACE_FAST:
+ 		return true;
+ 	case SYSPROP_ENOUGH_RAM_FOR_FULL_ISO:
+@@ -1409,7 +1437,9 @@ void System_Notify(SystemNotification notification) {
+ }
+ 
+ void UpdateWindowState(SDL_Window *window) {
++#if !defined(__EMSCRIPTEN__)
+ 	SDL_SetWindowTitle(window, g_windowState.title.c_str());
++#endif
+ 	if (g_windowState.applyFullScreenNextFrame) {
+ 		g_windowState.applyFullScreenNextFrame = false;
+ 		SDL_SetWindowFullscreen(window, g_Config.bFullScreen);
+@@ -1560,6 +1590,28 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
+ 	if (inputPixelDensity <= 0.0f) {
+ 		inputPixelDensity = 1.0f;
+ 	}
++#if !PPSSPP_PLATFORM(MAC)
++	auto getTouchId = [](SDL_FingerID fingerId, bool allocate, bool release) -> int {
++		static SDL_FingerID fingerIds[TOUCH_MAX_POINTERS]{};
++		static bool active[TOUCH_MAX_POINTERS]{};
++		for (int i = 0; i < TOUCH_MAX_POINTERS; ++i) {
++			if (active[i] && fingerIds[i] == fingerId) {
++				if (release) active[i] = false;
++				return i;
++			}
++		}
++		if (allocate) {
++			for (int i = 0; i < TOUCH_MAX_POINTERS; ++i) {
++				if (!active[i]) {
++					active[i] = true;
++					fingerIds[i] = fingerId;
++					return i;
++				}
++			}
++		}
++		return -1;
++	};
++#endif
+ 	switch (event.type) {
+ 	case SDL_EVENT_QUIT:
+ 		g_QuitRequested = 1;
+@@ -1657,7 +1709,11 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
+ 
+ 	case SDL_EVENT_WINDOW_MINIMIZED:
+ 	case SDL_EVENT_WINDOW_HIDDEN:
++#if defined(__EMSCRIPTEN__)
++			Native_NotifyWindowHidden(false);
++#else
+ 			Native_NotifyWindowHidden(true);
++#endif
+ 			break;
+ 	case SDL_EVENT_WINDOW_EXPOSED:
+ 	case SDL_EVENT_WINDOW_SHOWN:
+@@ -1745,7 +1801,8 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
+ 			int w, h;
+ 			SDL_GetWindowSize(window, &w, &h);
+ 			TouchInput input{};
+-			input.id = event.tfinger.fingerID;
++			input.id = getTouchId(event.tfinger.fingerID, false, false);
++			if (input.id < 0) break;
+ 			input.x = event.tfinger.x * w * inputPixelDensity * g_display.dpi_scale_x;
+ 			input.y = event.tfinger.y * h * inputPixelDensity * g_display.dpi_scale_y;
+ 			input.flags = TouchInputFlags::MOVE;
+@@ -1758,7 +1815,8 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
+ 			int w, h;
+ 			SDL_GetWindowSize(window, &w, &h);
+ 			TouchInput input{};
+-			input.id = event.tfinger.fingerID;
++			input.id = getTouchId(event.tfinger.fingerID, true, false);
++			if (input.id < 0) break;
+ 			input.x = event.tfinger.x * w * inputPixelDensity * g_display.dpi_scale_x;
+ 			input.y = event.tfinger.y * h * inputPixelDensity * g_display.dpi_scale_y;
+ 			input.flags = TouchInputFlags::DOWN;
+@@ -1777,7 +1835,8 @@ static void ProcessSDLEvent(SDL_Window *window, const SDL_Event &event, InputSta
+ 			int w, h;
+ 			SDL_GetWindowSize(window, &w, &h);
+ 			TouchInput input{};
+-			input.id = event.tfinger.fingerID;
++			input.id = getTouchId(event.tfinger.fingerID, false, true);
++			if (input.id < 0) break;
+ 			input.x = event.tfinger.x * w * inputPixelDensity * g_display.dpi_scale_x;
+ 			input.y = event.tfinger.y * h * inputPixelDensity * g_display.dpi_scale_y;
+ 			input.flags = TouchInputFlags::UP;
+@@ -2045,6 +2104,107 @@ void UpdateSDLCursor() {
+ #endif
+ }
+ 
++#ifdef __EMSCRIPTEN__
++static int EmscriptenMainLoopFPS() {
++#if PPSSPP_WASM_MAIN_LOOP_FPS < 0
++	return 0;
++#elif PPSSPP_WASM_MAIN_LOOP_FPS > 0
++	return PPSSPP_WASM_MAIN_LOOP_FPS;
++#else
++	return std::clamp(g_Config.iDisplayRefreshRate, 30, 1000);
++#endif
++}
++
++extern "C" EMSCRIPTEN_KEEPALIVE void PPSSPP_ToggleFullscreen() {
++	g_Config.bFullScreen = !g_Config.bFullScreen;
++	System_ApplyFullscreenState();
++}
++
++static void UpdateEmscriptenMainLoopTiming() {
++#if PPSSPP_WASM_MAIN_LOOP_FPS >= 0
++	const int fps = EmscriptenMainLoopFPS();
++	const int timeoutMs = std::max(1, (int)(1000.0f / fps));
++	int mode = 0;
++	int interval = 0;
++	emscripten_get_main_loop_timing(&mode, &interval);
++	if (mode != EM_TIMING_SETTIMEOUT || interval != timeoutMs) {
++		emscripten_set_main_loop_timing(EM_TIMING_SETTIMEOUT, timeoutMs);
++	}
++#endif
++}
++
++struct EmscriptenMainLoopState {
++	SDL_Window *window;
++	GraphicsContext *graphicsContext;
++	InputStateTracker *inputTracker;
++	NativeApplication *app;
++};
++
++static void EmscriptenMainLoop(void *arg) {
++	auto *state = (EmscriptenMainLoopState *)arg;
++	SDL_Window *window = state->window;
++	GraphicsContext *graphicsContext = state->graphicsContext;
++	InputStateTracker *inputTracker = state->inputTracker;
++
++	UpdateEmscriptenMainLoopTiming();
++
++	{
++		SDL_Event event;
++		while (SDL_PollEvent(&event)) {
++			ProcessSDLEvent(window, event, inputTracker);
++		}
++	}
++	if (g_QuitRequested || g_RestartRequested) {
++		PPSSPP_MarkEmscriptenExited();
++		emscripten_cancel_main_loop();
++		state->app->ShutdownGraphics(graphicsContext);
++		graphicsContext->ThreadEnd();
++		graphicsContext->ShutdownSurface();
++		graphicsContext->ShutdownAPI();
++		NativeShutdown();
++		StopSDLAudioDevice();
++		SDL_Quit();
++		EM_ASM({ window.__ppssppOnExit?.(); });
++		return;
++	}
++
++	try {
++		NativeFrame(graphicsContext);
++	} catch (const std::exception &e) {
++		fprintf(stderr, "Uncaught exception in PPSSPP frame loop: %s\n", e.what());
++		PPSSPP_ReportEmscriptenCrash(e.what());
++	} catch (...) {
++		fprintf(stderr, "Unknown uncaught exception in PPSSPP frame loop\n");
++		PPSSPP_ReportEmscriptenCrash("Unexpected internal C++ exception");
++	}
++	if (g_QuitRequested || g_RestartRequested) {
++		PPSSPP_MarkEmscriptenExited();
++		emscripten_cancel_main_loop();
++		state->app->ShutdownGraphics(graphicsContext);
++		graphicsContext->ThreadEnd();
++		graphicsContext->ShutdownSurface();
++		graphicsContext->ShutdownAPI();
++		NativeShutdown();
++		StopSDLAudioDevice();
++		SDL_Quit();
++		EM_ASM({ window.__ppssppOnExit?.(); });
++		return;
++	}
++
++	UpdateTextFocus(window);
++	UpdateSDLCursor();
++	inputTracker->MouseCaptureControl(window);
++	graphicsContext->ThreadFrameAvailable();
++
++	{
++		std::lock_guard<std::mutex> guard(g_mutexWindow);
++		if (g_windowState.update) {
++			UpdateWindowState(window);
++		}
++	}
++}
++#endif
++
+ #ifdef _WIN32
+ #undef main
+ #endif
+@@ -2096,6 +2256,9 @@ int main(int argc, char *argv[]) {
+ #ifdef SDL_HINT_TOUCH_MOUSE_EVENTS
+ 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+ #endif
++#ifdef __EMSCRIPTEN__
++	SDL_SetHint("SDL_EMSCRIPTEN_KEYBOARD_ELEMENT", "#canvas");
++#endif
+ 
+ 	// SDL's automatic pick between Wayland and X11 doesn't always land on Wayland even in a
+ 	// Wayland session, and going through XWayland instead costs us scaling and input quality.
+@@ -2171,6 +2334,25 @@ int main(int argc, char *argv[]) {
+ 	// TODO: support multiple displays correctly
+ 	int displayCount = 0;
+ 	SDL_DisplayID *displayIDs = SDL_GetDisplays(&displayCount);
++#ifdef __EMSCRIPTEN__
++	if (!displayIDs || displayCount == 0) {
++		g_DesktopWidth = 1280;
++		g_DesktopHeight = 720;
++		g_RefreshRate = 60.0f;
++	} else {
++		const SDL_DisplayMode *displayMode = SDL_GetCurrentDisplayMode(displayIDs[0]);
++		if (displayMode) {
++			g_DesktopWidth = displayMode->w;
++			g_DesktopHeight = displayMode->h;
++			g_RefreshRate = displayMode->refresh_rate > 0 ? displayMode->refresh_rate : 60.0f;
++		} else {
++			g_DesktopWidth = 1280;
++			g_DesktopHeight = 720;
++			g_RefreshRate = 60.0f;
++		}
++		SDL_free(displayIDs);
++	}
++#else
+ 	if (!displayIDs || displayCount == 0) {
+ 		fprintf(stderr, "Could not enumerate displays: %s\n", SDL_GetError());
+ 		return 1;
+@@ -2185,6 +2367,7 @@ int main(int argc, char *argv[]) {
+ 	g_DesktopHeight = displayMode->h;
+ 	g_RefreshRate = displayMode->refresh_rate;
+ 	SDL_free(displayIDs);
++#endif
+ 
+ 	// TODO: Should only call this if we actually intend to use OpenGL.
+ 	SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
+@@ -2464,7 +2647,9 @@ int main(int argc, char *argv[]) {
+ 	}
+ 
+ 	char iconPath[PATH_MAX];
+-#if defined(ASSETS_DIR)
++#if defined(__EMSCRIPTEN__)
++	snprintf(iconPath, PATH_MAX, "/assets/ui_images/icon.png");
++#elif defined(ASSETS_DIR)
+ 	snprintf(iconPath, PATH_MAX, "%sui_images/icon.png", ASSETS_DIR);
+ 	if (access(iconPath, F_OK) != 0)
+ 		snprintf(iconPath, PATH_MAX, "%sassets/ui_images/icon.png", SDL_GetBasePath() ? SDL_GetBasePath() : "");
+@@ -2530,7 +2715,7 @@ int main(int argc, char *argv[]) {
+ 		}
+ 	}
+ 
+-#if !PPSSPP_PLATFORM(MAC)
++#if !PPSSPP_PLATFORM(MAC) && !defined(__EMSCRIPTEN__)
+ 	// linux SDL_GetPowerInfo asks upower on dbus for power information by default, can cause DrawFPS() in DebugOverlay.cpp to block and affect frame pacing
+ 	bool stop_battery_poll_thread = false;
+ 	double last_battery_poll = 0;
+@@ -2555,6 +2740,23 @@ int main(int argc, char *argv[]) {
+ 	kick_battery_poll_thread();
+ #endif
+ 
++#ifdef __EMSCRIPTEN__
++	static NativeApplication emuApp;
++	static InputStateTracker emscriptenInputTracker{};
++	static EmscriptenMainLoopState emscriptenLoopState{};
++	graphicsContext->ThreadStart();
++	emuApp.InitGraphics(graphicsContext);
++	emscriptenLoopState = {
++		window,
++		graphicsContext,
++		&emscriptenInputTracker,
++		&emuApp,
++	};
++	const int mainLoopFPS = EmscriptenMainLoopFPS();
++	fprintf(stderr, "WASM starting Emscripten main loop fps=%d\n", mainLoopFPS);
++	emscripten_set_main_loop_arg(EmscriptenMainLoop, &emscriptenLoopState, mainLoopFPS, true);
++	return 0;
++#else
+ 	const bool needsSeparateEmuThread = graphicsContext->NeedsSeparateEmuThread();
+ 	if (!needsSeparateEmuThread) {
+ 		// Vulkan mode uses this.
+@@ -2656,6 +2858,7 @@ int main(int argc, char *argv[]) {
+ 	battery_poll_thread.join();
+ 	SDL_DestroySemaphore(battery_poll_thread_sema);
+ #endif
++#endif // !__EMSCRIPTEN__
+ 
+ 	delete joystick;
+ 
+diff --git a/UI/NativeApp.cpp b/UI/NativeApp.cpp
+index 6098a92..38c89cd 100644
+--- a/UI/NativeApp.cpp
++++ b/UI/NativeApp.cpp
+@@ -25,6 +25,13 @@
+ 
+ #include "ppsspp_config.h"
+ 
++#ifdef __EMSCRIPTEN__
++#include <emscripten/emscripten.h>
++#include "Common/Data/Format/JSONWriter.h"
++#include "Core/ELF/ParamSFO.h"
++#include "Core/HW/Display.h"
++#endif
++
+ #include "ext/rcheevos/include/rc_client.h"
+ 
+ // Background worker threads should be spawned in NativeInit and joined
+@@ -145,6 +152,8 @@
+ #include "UI/DevScreens.h"
+ #include "UI/DiscordIntegration.h"
+ #include "UI/EmuScreen.h"
++#include "UI/MainScreen.h"
++#include "Core/MemFault.h"
+ #include "UI/FirmwareScreen.h"
+ #include "UI/DriverManagerScreen.h"
+ #include "UI/GameInfoCache.h"
+@@ -688,6 +697,9 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
+ 	// on iOS it's even the path to bundled app assets. It's a mess.
+ 
+ 	// We want this to be FIRST.
++#if defined(__EMSCRIPTEN__)
++	g_VFS.Register("", new DirectoryReader(Path("/assets")));
++#endif
+ #if PPSSPP_PLATFORM(IOS) || PPSSPP_PLATFORM(MAC)
+ 	// Packed assets are included in app
+ 	g_VFS.Register("", new DirectoryReader(Path(external_dir)));
+@@ -2105,6 +2117,262 @@ void System_RunOnMainThread(std::function<void()> func) {
+ 	g_pendingClosures.push_back(std::move(func));
+ }
+ 
++#ifdef __EMSCRIPTEN__
++static std::string g_emscriptenLastBootPath;
++static std::string g_emscriptenLastMountIso;
++static std::string g_emscriptenCrashReason;
++static bool g_emscriptenExited = false;
++
++void PPSSPP_ReportEmscriptenCrash(const char *reason) {
++	g_emscriptenCrashReason = (reason && *reason) ? reason : "Unexpected emulator runtime exception";
++	Core_ResetException();
++	Core_UpdateState(CORE_RUNTIME_ERROR);
++}
++
++void PPSSPP_MarkEmscriptenExited() {
++	g_emscriptenExited = true;
++}
++
++extern "C" {
++EMSCRIPTEN_KEEPALIVE void PPSSPP_RefreshGameBrowser() {
++	System_RunOnMainThread([]() {
++		if (g_screenManager) {
++			g_screenManager->RecreateAllViews();
++			System_Notify(SystemNotification::UI);
++		}
++	});
++}
++
++EMSCRIPTEN_KEEPALIVE void PPSSPP_BootFile(const char *path) {
++	if (!path || !*path) return;
++	std::string target(path);
++	System_RunOnMainThread([target]() {
++		g_emscriptenLastBootPath = target;
++		g_emscriptenLastMountIso.clear();
++		g_emscriptenCrashReason.clear();
++		Core_ResetException();
++		Memory::MemFault_IgnoreLastCrash();
++
++		if (!g_screenManager) {
++			System_PostUIMessage(UIMessage::REQUEST_GAME_BOOT, target);
++			return;
++		}
++		const Screen *top = g_screenManager->topScreen();
++		const bool isEmu = top && !strcmp(top->tag(), "Emu");
++		const bool isMain = top && !strcmp(top->tag(), "Main");
++		if (coreState == CORE_RUNTIME_ERROR || PSP_GetBootState() == BootState::Failed || (!isEmu && !isMain)) {
++			Core_Stop();
++			g_screenManager->switchScreen(new MainScreen());
++			System_PostUIMessage(UIMessage::REQUEST_GAME_BOOT, target);
++			return;
++		}
++		if (isEmu && PSP_CoreParameter().fileToStart == Path(target)) {
++			System_PostUIMessage(UIMessage::REQUEST_GAME_RESET, "");
++		} else {
++			System_PostUIMessage(UIMessage::REQUEST_GAME_BOOT, target);
++		}
++	});
++}
++
++EMSCRIPTEN_KEEPALIVE int PPSSPP_HasXmb() {
++	return !GetVSHBootPath().empty() ? 1 : 0;
++}
++
++EMSCRIPTEN_KEEPALIVE int PPSSPP_LaunchXmb(const char *mountIsoPath) {
++	const Path vshPath = GetVSHBootPath();
++	if (vshPath.empty()) {
++		return 0;
++	}
++	std::string iso = (mountIsoPath && *mountIsoPath) ? mountIsoPath : "";
++	System_RunOnMainThread([vshPath, iso]() {
++		g_emscriptenLastBootPath = vshPath.ToString();
++		g_emscriptenLastMountIso = iso;
++		g_emscriptenCrashReason.clear();
++		Core_ResetException();
++		Memory::MemFault_IgnoreLastCrash();
++		if (g_screenManager) {
++			g_screenManager->switchScreen(new EmuScreen(
++				vshPath,
++				iso.empty() ? Path() : Path(iso),
++				iso.empty() ? std::nullopt : std::optional<bool>(false)));
++		}
++	});
++	return 1;
++}
++
++EMSCRIPTEN_KEEPALIVE void PPSSPP_StopGame() {
++	System_RunOnMainThread([]() {
++		const bool unhealthy = !PSP_IsInited() || coreState == CORE_RUNTIME_ERROR ||
++			coreState == CORE_STEPPING_CPU || coreState == CORE_STEPPING_GE ||
++			PSP_GetBootState() != BootState::Complete || !g_emscriptenCrashReason.empty();
++		const Screen *top = g_screenManager ? g_screenManager->topScreen() : nullptr;
++		const bool onModalOrNonEmu = !top || strcmp(top->tag(), "Emu") != 0;
++		if (unhealthy || onModalOrNonEmu) {
++			g_emscriptenCrashReason.clear();
++			Core_ResetException();
++			Memory::MemFault_IgnoreLastCrash();
++			Core_Stop();
++			if (g_screenManager) {
++				g_screenManager->switchScreen(new MainScreen());
++			}
++		} else {
++			System_PostUIMessage(UIMessage::REQUEST_GAME_STOP, "");
++		}
++	});
++}
++
++EMSCRIPTEN_KEEPALIVE void PPSSPP_ForceStopGame() {
++	System_RunOnMainThread([]() {
++		g_emscriptenCrashReason.clear();
++		Core_ResetException();
++		Memory::MemFault_IgnoreLastCrash();
++		Core_Stop();
++		if (g_screenManager) {
++			g_screenManager->switchScreen(new MainScreen());
++		}
++	});
++}
++
++EMSCRIPTEN_KEEPALIVE void PPSSPP_ResetGame() {
++	System_RunOnMainThread([]() {
++		g_emscriptenCrashReason.clear();
++		Core_ResetException();
++		Memory::MemFault_IgnoreLastCrash();
++
++		const Screen *top = g_screenManager ? g_screenManager->topScreen() : nullptr;
++		const bool healthyEmu = top && !strcmp(top->tag(), "Emu") &&
++			PSP_GetBootState() == BootState::Complete && coreState != CORE_RUNTIME_ERROR;
++		if (healthyEmu) {
++			System_PostUIMessage(UIMessage::REQUEST_GAME_RESET, "");
++			return;
++		}
++		if (g_screenManager) {
++			Core_Stop();
++			if (!g_emscriptenLastBootPath.empty()) {
++				g_screenManager->switchScreen(new EmuScreen(
++					Path(g_emscriptenLastBootPath),
++					g_emscriptenLastMountIso.empty() ? Path() : Path(g_emscriptenLastMountIso),
++					g_emscriptenLastMountIso.empty() ? std::nullopt : std::optional<bool>(false)));
++			} else if (PSP_IsInited() && !PSP_CoreParameter().fileToStart.empty()) {
++				g_screenManager->switchScreen(new EmuScreen(
++					PSP_CoreParameter().fileToStart,
++					PSP_CoreParameter().mountIso,
++					PSP_CoreParameter().umdAutoboot));
++			} else {
++				Core_Stop();
++				g_screenManager->switchScreen(new MainScreen());
++			}
++		}
++	});
++}
++
++EMSCRIPTEN_KEEPALIVE void PPSSPP_SetPaused(int paused) {
++	System_RunOnMainThread([paused]() {
++		if (!PSP_IsInited()) return;
++		if (paused) {
++			Core_Break(BreakReason::UIPause, 0);
++		} else {
++			Core_Resume();
++		}
++	});
++}
++
++EMSCRIPTEN_KEEPALIVE void PPSSPP_SaveStateSlot(int slot) {
++	System_RunOnMainThread([slot]() {
++		if (!PSP_IsInited()) return;
++		std::string prefix = SaveState::GetGamePrefix(g_paramSFO);
++		SaveState::SaveSlot(prefix, slot, [](SaveState::Status status, std::string_view message, std::string_view) {
++			if (status == SaveState::Status::SUCCESS) {
++				g_OSD.Show(OSDType::MESSAGE_SUCCESS, message.empty() ? "Saved state" : std::string(message), 2.0f, "savestate");
++			} else {
++				g_OSD.Show(OSDType::MESSAGE_ERROR, message.empty() ? "Failed to save state" : std::string(message), 2.0f, "savestate");
++			}
++		});
++	});
++}
++
++EMSCRIPTEN_KEEPALIVE void PPSSPP_LoadStateSlot(int slot) {
++	System_RunOnMainThread([slot]() {
++		if (!PSP_IsInited()) return;
++		std::string prefix = SaveState::GetGamePrefix(g_paramSFO);
++		SaveState::LoadSlot(prefix, slot, [](SaveState::Status status, std::string_view message, std::string_view) {
++			if (status == SaveState::Status::SUCCESS) {
++				g_OSD.Show(OSDType::MESSAGE_SUCCESS, message.empty() ? "Loaded state" : std::string(message), 2.0f, "savestate");
++			} else {
++				g_OSD.Show(OSDType::MESSAGE_ERROR, message.empty() ? "Failed to load state" : std::string(message), 2.0f, "savestate");
++			}
++		});
++	});
++}
++
++EMSCRIPTEN_KEEPALIVE void PPSSPP_SendKey(int keyCode, int isDown) {
++	KeyInput key{};
++	key.deviceId = DEVICE_ID_PAD_0;
++	key.keyCode = (InputKeyCode)keyCode;
++	key.flags = isDown ? KeyInputFlags::DOWN : KeyInputFlags::UP;
++	NativeKey(key);
++}
++
++EMSCRIPTEN_KEEPALIVE void PPSSPP_SendAxis(int axisId, float value) {
++	AxisInput axis{};
++	axis.deviceId = DEVICE_ID_PAD_0;
++	axis.axisId = (InputAxis)axisId;
++	axis.value = value;
++	NativeAxis(&axis, 1);
++}
++
++EMSCRIPTEN_KEEPALIVE const char *PPSSPP_GetRuntimeStatusJson() {
++	static std::string cached;
++	float vps = 0.0f, fps = 0.0f, actualFps = 0.0f;
++	const bool inited = PSP_IsInited();
++	if (inited) {
++		__DisplayGetFPS(&vps, &fps, &actualFps);
++	}
++	const BootState bootState = PSP_GetBootState();
++	const MIPSExceptionInfo &ex = Core_GetExceptionInfo();
++	const bool hasGuestCrash = (coreState == CORE_RUNTIME_ERROR) || (ex.type != MIPSExceptionType::NONE);
++	const bool crashed = hasGuestCrash || !g_emscriptenCrashReason.empty() || bootState == BootState::Failed;
++	std::string crashReason = g_emscriptenCrashReason;
++	if (crashReason.empty() && ex.type != MIPSExceptionType::NONE) {
++		crashReason = !ex.info.empty() ? ex.info : ExceptionTypeAsString(ex.type);
++	}
++	if (crashReason.empty() && bootState == BootState::Failed) {
++		crashReason = !PSP_CoreParameter().errorString.empty() ? PSP_CoreParameter().errorString : "Failed to boot game";
++	}
++	if (crashReason.empty() && coreState == CORE_RUNTIME_ERROR) {
++		crashReason = "Emulation runtime error";
++	}
++
++	InstalledFirmwareInfo fwInfo;
++	ReadInstalledFirmwareInfo(g_Config.nandRootDirectory, &fwInfo, false);
++	const bool hasXmb = fwInfo.hasVsh && FirmwareVersionSupportsVSH(fwInfo.version);
++
++	json::JsonWriter w;
++	w.begin();
++	w.writeBool("inGame", inited);
++	w.writeBool("booting", bootState == BootState::Booting);
++	w.writeBool("bootFailed", bootState == BootState::Failed);
++	w.writeBool("paused", inited && Core_IsStepping());
++	w.writeBool("crashed", crashed);
++	w.writeString("crashReason", crashReason);
++	w.writeBool("exited", g_emscriptenExited);
++	w.writeBool("hasXmb", hasXmb);
++	w.writeString("xmbVersion", fwInfo.version);
++	w.writeInt("uiState", (int)GetUIState());
++	w.writeFloat("vps", vps);
++	w.writeFloat("fps", fps);
++	w.writeFloat("actualFps", actualFps);
++	w.writeString("version", PPSSPP_GIT_VERSION);
++	w.writeString("title", inited ? g_paramSFO.GetValueString("TITLE") : "");
++	w.writeString("discId", inited ? g_paramSFO.GetDiscID() : "");
++	w.writeString("currentGamePath", !PSP_CoreParameter().fileToStart.empty() ? PSP_CoreParameter().fileToStart.ToString() : g_emscriptenLastBootPath);
++	w.end();
++	cached = w.str();
++	return cached.c_str();
++}
++}
++#endif
++
+ void NativeResized() {
+ 	// NativeResized can come from any thread so we just set a flag, then process it later.
+ 	VERBOSE_LOG(Log::G3D, "NativeResized - setting flag");
+diff --git a/UI/UIAtlas.cpp b/UI/UIAtlas.cpp
+index f0dc707..f720076 100644
+--- a/UI/UIAtlas.cpp
++++ b/UI/UIAtlas.cpp
+@@ -430,11 +430,14 @@ static bool GenerateUIAtlasImage(Atlas *atlas, float dpiScale, Image *dest, int
+ 		return false;
+ 	}
+ 	Path customButtons = GetSysDirectory(DIRECTORY_SYSTEM) / "buttons.svg";
++	bool buttonsLoaded = false;
+ 	if (File::Exists(customButtons)) {
+-		if (!RasterizeSVG(customButtons.c_str(), dpiScale, maxTextureSize, imageIDs, imageCount, &images)) {
+-			return false;
++		buttonsLoaded = RasterizeSVG(customButtons.c_str(), dpiScale, maxTextureSize, imageIDs, imageCount, &images);
++		if (!buttonsLoaded) {
++			WARN_LOG(Log::G3D, "Failed to rasterize custom buttons.svg, falling back to bundled buttons.svg");
+ 		}
+-	} else {
++	}
++	if (!buttonsLoaded) {
+ 		if (!RasterizeSVG("ui_images/buttons.svg", dpiScale, maxTextureSize, imageIDs, imageCount, &images)) {
+ 			return false;
+ 		}
+diff --git a/ext/CMakeLists.txt b/ext/CMakeLists.txt
+index 3f3c2a7..713fb05 100644
+--- a/ext/CMakeLists.txt
++++ b/ext/CMakeLists.txt
+@@ -1,13 +1,13 @@
+ set(ARMIPS_REGEXP OFF CACHE BOOL "" FORCE)
+ set(ARMIPS_LIBRARY_ONLY ON CACHE BOOL "" FORCE)
+-if(WIN32 OR USE_LIBNX)
+-	# ghc::filesystem doesn't know the Switch.
++if(WIN32 OR USE_LIBNX OR EMSCRIPTEN)
++	# ghc::filesystem doesn't know the Switch or Emscripten.
+ 	set(ARMIPS_USE_STD_FILESYSTEM ON CACHE BOOL "" FORCE)
+ endif()
+ 
+ add_subdirectory(armips)
+ 
+-if(NOT USING_GLES2 AND NOT NO_OPENGL)
++if(NOT USING_GLES2 AND NOT NO_OPENGL AND NOT EMSCRIPTEN)
+ 	add_subdirectory(glew)
+ endif()
+ 
+@@ -91,7 +91,7 @@ if(WIN32)
+ 	)
+ endif()
+ 
+-if(LINUX OR ANDROID OR MACOSX OR IOS OR BSD OR USE_LIBNX)
++if(LINUX OR ANDROID OR MACOSX OR IOS OR BSD OR USE_LIBNX OR EMSCRIPTEN)
+ 	list(APPEND aemu_postoffice_client_obj
+ 		aemu_postoffice/client/sock_impl_linux.c
+ 	)
+@@ -117,7 +117,7 @@ if(WIN32)
+ 	)
+ endif()
+ 
+-if(LINUX OR ANDROID OR MACOSX OR IOS OR BSD OR USE_LIBNX)
++if(LINUX OR ANDROID OR MACOSX OR IOS OR BSD OR USE_LIBNX OR EMSCRIPTEN)
+ 	list(APPEND aemu_postoffice_server_obj
+ 		aemu_postoffice/server_cpp/native_socket_linux.cpp
+ 	)
+diff --git a/git-version.cmake b/git-version.cmake
+index 9129256..90203e6 100644
+--- a/git-version.cmake
++++ b/git-version.cmake
+@@ -1,17 +1,24 @@
+ set(GIT_VERSION_FILE "${OUTPUT_DIR}/git-version.cpp")
+-set(GIT_VERSION "unknown")
++if(NOT DEFINED GIT_VERSION_FALLBACK)
++	set(GIT_VERSION_FALLBACK "unknown")
++endif()
++set(GIT_VERSION "${GIT_VERSION_FALLBACK}")
+ set(GIT_VERSION_UPDATE "1")
+ 
+ find_package(Git)
+-if(GIT_FOUND AND EXISTS "${SOURCE_DIR}/.git/")
++if(GIT_FOUND AND EXISTS "${SOURCE_DIR}/.git")
+ 	execute_process(COMMAND ${GIT_EXECUTABLE} describe --always
+ 		WORKING_DIRECTORY ${SOURCE_DIR}
+ 		RESULT_VARIABLE exit_code
+-		OUTPUT_VARIABLE GIT_VERSION)
+-	if(NOT ${exit_code} EQUAL 0)
+-		message(WARNING "git describe failed, unable to include version.")
++		OUTPUT_VARIABLE GIT_VERSION_OUT
++		ERROR_QUIET)
++	if(${exit_code} EQUAL 0)
++		string(STRIP "${GIT_VERSION_OUT}" GIT_VERSION_OUT)
++		if(NOT "${GIT_VERSION_OUT}" STREQUAL "" AND NOT "${GIT_VERSION_OUT}" MATCHES "^[0-9a-f]+$")
++			set(GIT_VERSION "${GIT_VERSION_OUT}")
++		endif()
+ 	endif()
+-	string(STRIP ${GIT_VERSION} GIT_VERSION)
++	string(STRIP "${GIT_VERSION}" GIT_VERSION)
+ else()
+ 	message(WARNING "git not found, unable to include version.")
+ endif()
+diff --git a/ppsspp_config.h b/ppsspp_config.h
+index 61b733c..d49b2a6 100644
+--- a/ppsspp_config.h
++++ b/ppsspp_config.h
+@@ -8,7 +8,9 @@
+ #define PPSSPP_API(PPSSPP_FEATURE) (PPSSPP_API_##PPSSPP_FEATURE)
+ 
+ // ARCH defines
+-#if defined(_M_IX86) || defined(__i386__) || defined (__EMSCRIPTEN__)
++#if defined(__EMSCRIPTEN__)
++    #define PPSSPP_ARCH_32BIT 1
++#elif defined(_M_IX86) || defined(__i386__)
+     #define PPSSPP_ARCH_X86 1
+     #define PPSSPP_ARCH_32BIT 1
+     #define PPSSPP_ARCH_SSE2 1
+@@ -117,6 +119,8 @@
+     #endif
+ #elif defined(__SWITCH__)
+     #define PPSSPP_PLATFORM_SWITCH 1
++#elif defined(__EMSCRIPTEN__)
++    #define PPSSPP_PLATFORM_EMSCRIPTEN 1
+ #elif defined(__ANDROID__)
+     #define PPSSPP_PLATFORM_ANDROID 1
+     #define PPSSPP_PLATFORM_LINUX 1

@@ -1,0 +1,9 @@
+# Local toolchains, CMake build trees, and reference desktop binaries
+toolchain/
+build-wasm/
+ppsspp win v1.20.4-5653/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.log

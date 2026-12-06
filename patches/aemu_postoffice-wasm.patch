@@ -1,0 +1,39 @@
+diff --git a/client/sock_impl_linux.c b/client/sock_impl_linux.c
+index c1071a2..d6633c1 100644
+--- a/client/sock_impl_linux.c
++++ b/client/sock_impl_linux.c
+@@ -155,7 +155,7 @@ int native_connect_tcp_sock(const struct aemu_postoffice_sock_addr *addr4, const
+ 	setsockopt(sock, SOL_SOCKET, SO_SNDBUF, &sockopt, sizeof(sockopt));
+ 	setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &sockopt, sizeof(sockopt));
+ 
+-	#ifndef __linux__
++	#if !defined(__linux__) && !defined(__EMSCRIPTEN__)
+ 	sockopt = 1;
+ 	setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &sockopt, sizeof(sockopt));
+ 	#endif
+diff --git a/server_cpp/common.cpp b/server_cpp/common.cpp
+index abe37ab..6ff1cdc 100644
+--- a/server_cpp/common.cpp
++++ b/server_cpp/common.cpp
+@@ -21,7 +21,7 @@ std::string mac_bytes_to_mac_string(std::string mac){
+ }
+ 
+ void set_thread_name(std::string name){
+-	#if __unix__
++	#if __unix__ && !defined(__EMSCRIPTEN__)
+ 	pthread_t tid = pthread_self();
+ 	pthread_setname_np(tid, name.c_str());
+ 	#else
+diff --git a/server_cpp/native_socket_linux.cpp b/server_cpp/native_socket_linux.cpp
+index d20f717..f3faed2 100644
+--- a/server_cpp/native_socket_linux.cpp
++++ b/server_cpp/native_socket_linux.cpp
+@@ -163,7 +163,7 @@ int native_accept(int sock_fd, std::string *peer_addr, uint16_t *peer_port){
+ 	setsockopt(accept_result, SOL_SOCKET, SO_SNDBUF, &sockopt, sizeof(sockopt));
+ 	setsockopt(accept_result, SOL_SOCKET, SO_RCVBUF, &sockopt, sizeof(sockopt));
+ 
+-	#ifndef __linux__
++	#if !defined(__linux__) && !defined(__EMSCRIPTEN__)
+ 	sockopt = 1;
+ 	setsockopt(accept_result, SOL_SOCKET, SO_NOSIGPIPE, &sockopt, sizeof(sockopt));
+ 	#endif
